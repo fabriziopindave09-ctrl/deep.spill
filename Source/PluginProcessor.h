@@ -19,7 +19,7 @@ struct DelayLine
         d = juce::jlimit (0.0f, (float) (n - 4), d);
         float rp = (float) pos - d;
         if (rp < 0.0f) rp += (float) n;
-        const int i0 = (int) rp;
+        const int i0 = (int) rp % n; // rp puede redondear a n
         const int i1 = (i0 + 1) % n;
         const float fr = rp - (float) i0;
         return buf[(size_t) i0] * (1.0f - fr) + buf[(size_t) i1] * fr;
@@ -56,8 +56,12 @@ public:
 
     juce::AudioProcessorValueTreeState apvts;
 
+    static juce::StringArray presetNames();
+    void applyPreset (int index);
+
     // smoothed output level (0..1) read by the editor so the liquid reacts to the audio
     std::atomic<float> level { 0.0f };
+    std::atomic<bool> antiOn { false };
     std::atomic<bool> hardOn { false }; // TRIGGER solo actua con el tema HARD
 
 private:
@@ -80,7 +84,7 @@ private:
     juce::SmoothedValue<float> outSm, filterSm, wobbleSm;
     juce::Reverb reverb;
     std::atomic<float>* pTrigger = nullptr;
-    juce::SmoothedValue<float> trigSm;
+    juce::SmoothedValue<float> trigSm, boostSm, revSm, roomSm;
     float compEnv = 0.0f;
 
     juce::SmoothedValue<float> spillSm, mixSm, chorusSm, crateSm, dtimeSm, fbSm, dmixSm;

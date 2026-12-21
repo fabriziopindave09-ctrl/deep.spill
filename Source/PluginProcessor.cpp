@@ -43,6 +43,53 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLa
     return l;
 }
 
+namespace
+{
+    struct Preset { const char* name; float v[13]; int theme; }; // theme -1 = no cambiar
+    //                        spill mix chor rate  dly  fb  dmix filt wob  rev size  out  trig
+    const Preset presets[10] = {
+        { "Init",            {  0, 100,  0, 0.8f, 300,  0,  0, 100, 100,  0, 60,    0,  0 }, -1 },
+        { "Voz sumergida",   { 55, 100, 10, 0.6f, 250, 20, 10, 100,  45, 20, 60,    0,  0 }, -1 },
+        { "Fondo del mar",   { 85, 100, 20, 0.3f, 480, 45, 25, 100,  70, 55, 90,   -2,  0 }, -1 },
+        { "Lo-fi casete",    { 30, 100, 25, 1.2f, 120, 15,  8,  60, 100,  8, 35,    0,  0 }, -1 },
+        { "Intro de drop",   { 70, 100,  0, 0.8f, 375, 35, 20, 100,  15, 30, 70,    0,  0 }, -1 },
+        { "Chorus ancho",    {  0, 100, 70, 0.9f, 300,  0,  0, 100, 100, 15, 50,   -1,  0 }, -1 },
+        { "Eco de cueva",    { 25, 100,  0, 0.5f, 520, 55, 40,  70,  30, 45, 85,   -3,  0 }, -1 },
+        { "Sueno violeta",   { 45,  85, 55, 0.4f, 420, 40, 28,  80,  60, 50, 80,   -2,  0 }, -1 },
+        { "Radio ahogada",   { 92, 100,  0, 2.0f,  90, 10, 10, 100,  25,  0, 30,    1,  0 }, -1 },
+        { "Toxico (HARD)",   { 40, 100, 15, 1.5f, 200, 25, 15,  60,  50, 10, 45,   -4, 70 },  3 },
+    };
+    const char* presetIds[13] = { "spill", "mix", "chorus", "chorusRate", "delayTime", "feedback", "delayMix",
+                                  "filterAmt", "wobbleAmt", "reverb", "reverbSize", "output", "trigger" };
+}
+
+juce::StringArray DeepSpillProcessor::presetNames()
+{
+    juce::StringArray names;
+    for (auto& p : presets) names.add (p.name);
+    return names;
+}
+
+void DeepSpillProcessor::applyPreset (int index)
+{
+    if (index < 0 || index >= 10) return;
+    const auto& pr = presets[index];
+    for (int i = 0; i < 13; ++i)
+        if (auto* p = apvts.getParameter (presetIds[i]))
+        {
+            p->beginChangeGesture();
+            p->setValueNotifyingHost (p->convertTo0to1 (pr.v[i]));
+            p->endChangeGesture();
+        }
+    if (pr.theme >= 0)
+    {
+        apvts.state.setProperty ("theme", pr.theme, nullptr);
+        hardOn = pr.theme == 3;
+        antiOn = pr.theme == 4;
+    }
+    apvts.state.setProperty ("preset", index, nullptr);
+}
+
 bool DeepSpillProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 {
     const auto out = l.getMainOutputChannelSet();
@@ -103,8 +150,10 @@ void DeepSpillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     reverb.setParameters (rp0);
     reverb.setSampleRate (sr);
     trigSm.reset (sr, 0.05);
-    trigSm.setCurrentAndTargetValue (hardOn.load() ? pTrigger->load() : 0.0f);
+    trigSm.setCurrentAndTargetValue ((hardOn.load() || antiOn.load()) ? pTrigger->load() : 0.0f);
     compEnv = 0.0f;
+    boostSm.reset (sr, 0.05);
+    boostSm.setCurrentAndTargetValue (antiOn.load() ? 1.0f : 0.0f);
     reverb.reset();
 }
 
@@ -140,7 +189,8 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     rp.wetLevel = 0.35f * rv;
     reverb.setParameters (rp);
 
-    trigSm.setTargetValue (hardOn.load() ? pTrigger->load() : 0.0f);
+    trigSm.setTargetValue ((hardOn.load() || antiOn.load()) ? pTrigger->load() : 0.0f);
+    boostSm.setTargetValue (antiOn.load() ? 1.0f : 0.0f); // sin salto al cambiar de tema
     const float attack  = 1.0f - std::exp (-1.0f / (0.004f * (float) sr));
     const float release = 1.0f - std::exp (-1.0f / (0.090f * (float) sr));
 
@@ -178,7 +228,7 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         for (int ch = 0; ch < numCh; ++ch)
         {
             auto* data = buffer.getWritePointer (ch);
-            const float in = data[n];
+            const float in = std::isfinite (data[n]) ? data[n] : 0.0f; // un NaN no traba los filtros
 
             // ---- underwater: wobble + low-pass ----
             wobble[ch].write (in);
@@ -186,8 +236,9 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const float mod = 0.6f * (float) std::sin (twoPi * (lfo1 + off))
                             + 0.4f * (float) std::sin (twoPi * (lfo2 + off * 1.7));
             const float d = wD * (s * (float) (sr * 0.004) + s * (float) (sr * 0.003) * mod);
-            float y = lp1.processSample (ch, wobble[ch].read (d));
-            y = lp2.processSample (ch, y);
+            const float src = wobble[ch].read (d);
+            float y = lp2.processSample (ch, lp1.processSample (ch, src));
+            y = src + juce::jmin (1.0f, s * fD * 25.0f) * (y - src); // en 0 % queda limpio de verdad
             y *= 1.0f + 0.35f * s;
 
             // ---- chorus (two voices) ----
@@ -221,13 +272,15 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
         // TRIGGER: compresor (estereo enlazado) + saturacion suave, con ganancia compensada
         const float tr = trigSm.getNextValue() * 0.01f;
+        const float anti = boostSm.getNextValue();
         compEnv += (detector > compEnv ? attack : release) * (detector - compEnv);
         if (tr > 0.0f)
         {
             constexpr float thresh = 0.125f; // -18 dB
             const float ratio = 1.0f + 3.0f * tr;
             const float comp = compEnv > thresh ? std::pow (compEnv / thresh, 1.0f / ratio - 1.0f) : 1.0f;
-            const float makeup = juce::Decibels::decibelsToGain (7.0f * tr);
+            const float boost = 1.0f + tr * anti; // hasta 2x mas que HARD
+            const float makeup = juce::Decibels::decibelsToGain (7.0f * tr) * boost;
             const float drive = 1.0f + 2.0f * tr;
 
             for (int ch = 0; ch < numCh; ++ch)
@@ -239,7 +292,7 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
         for (int ch = 0; ch < numCh; ++ch)
         {
-            const float out = mixed[ch] * gain;
+            const float out = juce::jlimit (-4.0f, 4.0f, mixed[ch] * gain); // tope de seguridad: +12 dBFS
             buffer.getWritePointer (ch)[n] = out;
             peak = juce::jmax (peak, std::abs (out));
         }
@@ -272,7 +325,9 @@ void DeepSpillProcessor::setStateInformation (const void* data, int sizeInBytes)
         if (xml->hasTagName (apvts.state.getType()))
             {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
-            hardOn = (int) apvts.state.getProperty ("theme", 0) == 3;
+            const int theme = (int) apvts.state.getProperty ("theme", 0);
+            hardOn = theme == 3;
+            antiOn = theme == 4; // sin esto TRIGGER no sonaba hasta abrir la ventana
         }
 }
 

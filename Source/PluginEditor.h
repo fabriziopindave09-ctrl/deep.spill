@@ -23,7 +23,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    enum Theme { ogTheme = 0, doubleCup = 1, darkMode = 2, hardMode = 3 };
+    enum Theme { ogTheme = 0, doubleCup = 1, darkMode = 2, hardMode = 3, antiMatter = 4 };
     void setTheme (int newTheme);
 
 private:
@@ -52,6 +52,8 @@ private:
     void drawNuke (juce::Graphics&, juce::Point<float> origin);
     void updateBricks (float spill01, float dt);
     void drawLegoWall (juce::Graphics&);
+    float brickWave (juce::Point<float>) const;
+    void brickFx (juce::Graphics&, juce::Rectangle<float>);
     void drawVoidWall (juce::Graphics&, juce::Point<float> hole);
 
     struct Particle { juce::Point<float> p, v; float life = 0, size = 3; };
@@ -87,7 +89,20 @@ private:
     juce::Point<float> jolt; // sacudida de toda la interfaz en la explosion
     float blast = -1.0f; // segundos desde la explosion (HARD); -1 = no exploto // fundido al cambiar de tema
 
-    static constexpr int W = 760, H = 600;
+    static constexpr int W = 960, H = 540; // lienzo logico 16:9
+    float uiScale() const { return (float) getWidth() / (float) W; }
+    float intro = 0.0f;
+    float banner = 0.0f, clip = 0.0f;
+    int shownPreset = -1;
+    juce::ComboBox presetBox;
+    bool sizeReady = false;
+    float peakHold = 0.0f;
+    std::array<float, 5> hover {};
+    float touch = 0.0f; // cuanto lleva la antimateria tocando el piso
+    std::array<float, 96> hist {};           // ultimos niveles, para la onda
+    float slowLevel = 0.0f, beat = 0.0f, beatWait = 0.0f;
+    struct Wave { float age = 0.0f; };
+    std::vector<Wave> waves;                 // ondas expansivas en cada golpe
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeepSpillEditor)
 };
