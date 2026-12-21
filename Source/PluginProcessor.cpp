@@ -14,6 +14,11 @@ DeepSpillProcessor::DeepSpillProcessor()
     pDelayTime  = apvts.getRawParameterValue ("delayTime");
     pFeedback   = apvts.getRawParameterValue ("feedback");
     pDelayMix   = apvts.getRawParameterValue ("delayMix");
+    pOutput     = apvts.getRawParameterValue ("output");
+    pFilter     = apvts.getRawParameterValue ("filterAmt");
+    pWobble     = apvts.getRawParameterValue ("wobbleAmt");
+    pReverb     = apvts.getRawParameterValue ("reverb");
+    pRevSize    = apvts.getRawParameterValue ("reverbSize");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLayout()
@@ -28,6 +33,11 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLa
     l.add (std::make_unique<F> (juce::ParameterID { "delayTime", 1 },  "Delay Time",   R (20.0f, 1000.0f, 1.0f, 0.5f), 350.0f));
     l.add (std::make_unique<F> (juce::ParameterID { "feedback", 1 },   "Feedback",     R (0.0f, 90.0f, 1.0f), 35.0f));
     l.add (std::make_unique<F> (juce::ParameterID { "delayMix", 1 },   "Delay Mix",    R (0.0f, 100.0f, 1.0f), 0.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "output", 2 },     "Output",       R (-24.0f, 12.0f, 0.1f), 0.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "filterAmt", 2 },  "Filter Depth", R (0.0f, 100.0f, 1.0f), 100.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "wobbleAmt", 2 },  "Wobble Depth", R (0.0f, 100.0f, 1.0f), 100.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "reverb", 2 },     "Reverb",       R (0.0f, 100.0f, 1.0f), 0.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "reverbSize", 2 }, "Reverb Size",  R (0.0f, 100.0f, 1.0f), 60.0f));
     return l;
 }
 
@@ -75,6 +85,22 @@ void DeepSpillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     init (dtimeSm, pDelayTime, 0.15);
     init (fbSm, pFeedback, 0.05);
     init (dmixSm, pDelayMix, 0.05);
+    init (filterSm, pFilter, 0.05);
+    init (wobbleSm, pWobble, 0.05);
+    outSm.reset (sr, 0.05);
+    outSm.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (pOutput->load()));
+
+    // fijar los valores antes del sample rate evita un fundido desde los de fabrica
+    juce::Reverb::Parameters rp0;
+    const float rv0 = pReverb->load() * 0.01f;
+    rp0.roomSize = 0.3f + 0.68f * pRevSize->load() * 0.01f;
+    rp0.damping  = 0.55f;
+    rp0.width    = 1.0f;
+    rp0.dryLevel = 0.5f * (1.0f - 0.4f * rv0);
+    rp0.wetLevel = 0.35f * rv0;
+    reverb.setParameters (rp0);
+    reverb.setSampleRate (sr);
+    reverb.reset();
 }
 
 void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -95,6 +121,20 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     fbSm.setTargetValue (pFeedback->load());
     dmixSm.setTargetValue (pDelayMix->load());
 
+    outSm.setTargetValue (juce::Decibels::decibelsToGain (pOutput->load()));
+    filterSm.setTargetValue (pFilter->load());
+    wobbleSm.setTargetValue (pWobble->load());
+
+    // el reverb escala dry x2 y wet x3 por dentro: en 0 % queda transparente
+    const float rv = pReverb->load() * 0.01f;
+    juce::Reverb::Parameters rp;
+    rp.roomSize = 0.3f + 0.68f * pRevSize->load() * 0.01f;
+    rp.damping  = 0.55f;
+    rp.width    = 1.0f;
+    rp.dryLevel = 0.5f * (1.0f - 0.4f * rv);
+    rp.wetLevel = 0.35f * rv;
+    reverb.setParameters (rp);
+
     const float nyquistCap = (float) (sr * 0.45);
     const double twoPi = juce::MathConstants<double>::twoPi;
     float peak = 0.0f;
@@ -109,10 +149,15 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         const float fb   = fbSm.getNextValue() * 0.01f;
         const float dM   = dmixSm.getNextValue() * 0.01f;
 
+        const float fD = filterSm.getNextValue() * 0.01f;
+        const float wD = wobbleSm.getNextValue() * 0.01f;
+        const float gain = outSm.getNextValue();
+        float dry[2] { 0.0f, 0.0f }, wet[2] { 0.0f, 0.0f };
+
         if ((n & 31) == 0)
         {
             const float cutoff = juce::jmin (nyquistCap,
-                                             20000.0f * std::pow (380.0f / 20000.0f, std::pow (s, 0.65f)));
+                                             20000.0f * std::pow (380.0f / 20000.0f, std::pow (s, 0.65f) * fD));
             lp1.setCutoffFrequency (cutoff);
             lp2.setCutoffFrequency (cutoff);
         }
@@ -131,7 +176,7 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             const double off = ch == 0 ? 0.0 : 0.23;
             const float mod = 0.6f * (float) std::sin (twoPi * (lfo1 + off))
                             + 0.4f * (float) std::sin (twoPi * (lfo2 + off * 1.7));
-            const float d = s * (float) (sr * 0.004) + s * (float) (sr * 0.003) * mod;
+            const float d = wD * (s * (float) (sr * 0.004) + s * (float) (sr * 0.003) * mod);
             float y = lp1.processSample (ch, wobble[ch].read (d));
             y = lp2.processSample (ch, y);
             y *= 1.0f + 0.35f * s;
@@ -150,8 +195,17 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
             echo[ch].write (y + fbLp[ch] * fb);
             y += echoSig * dM;
 
-            const float out = in * (1.0f - mixV) + y * mixV;
-            data[n] = out;
+            dry[ch] = in;
+            wet[ch] = y;
+        }
+
+        if (numCh == 2) reverb.processStereo (&wet[0], &wet[1], 1);
+        else            reverb.processMono (&wet[0], 1);
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            const float out = (dry[ch] * (1.0f - mixV) + wet[ch] * mixV) * gain;
+            buffer.getWritePointer (ch)[n] = out;
             peak = juce::jmax (peak, std::abs (out));
         }
 

@@ -60,7 +60,7 @@ private:
 
     DeepSpillProcessor& proc;
     KnobLookAndFeel lnf;
-    std::array<Knob, 7> knobs; // 0 = spill, 1..3 left, 4..6 right
+    std::array<Knob, 12> knobs; // 0 = spill, 1..6 primera fila, 7..11 segunda
 
     // animation state
     float shownSpill = 0.0f;       // smoothed spill (volume, puddle)
@@ -77,8 +77,13 @@ private:
     juce::Random rng;
     std::vector<Brick> bricks;
     int theme = ogTheme;
+    struct Dust { juce::Point<float> p; float age = 0.0f; };
+    std::vector<Dust> dust;
+    float shake = 0.0f, lastTarget = 0.0f;
+    float pillX = 176.0f, pillW = 40.0f; // selector de tema que se desliza
+    float themeFade = 0.0f; // fundido al cambiar de tema
 
-    static constexpr int W = 760, H = 500;
+    static constexpr int W = 760, H = 600;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeepSpillEditor)
 };

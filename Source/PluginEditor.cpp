@@ -182,7 +182,7 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     struct Def { const char* id; const char* label; const char* suffix; int dec; bool big; float cx; };
-    const Def defs[7] = {
+    const Def defs[12] = {
         { "spill",      "SPILL",    "",     0, true,  380.0f },
         { "mix",        "DRY/WET",  " %",   0, false,  70.0f },
         { "chorus",     "CHORUS",   " %",   0, false, 160.0f },
@@ -190,6 +190,11 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
         { "delayTime",  "DELAY",    " ms",  0, false, 510.0f },
         { "feedback",   "FEEDBACK", " %",   0, false, 600.0f },
         { "delayMix",   "DLY MIX",  " %",   0, false, 690.0f },
+        { "filterAmt",  "FILTER",   " %",   0, false,  70.0f },
+        { "wobbleAmt",  "WOBBLE",   " %",   0, false, 160.0f },
+        { "reverb",     "REVERB",   " %",   0, false, 510.0f },
+        { "reverbSize", "SIZE",     " %",   0, false, 600.0f },
+        { "output",     "OUTPUT",   " dB",  1, false, 690.0f },
     };
 
     for (size_t i = 0; i < knobs.size(); ++i)
@@ -198,7 +203,7 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
         k.label = defs[i].label;
         k.big = defs[i].big;
         k.cx = defs[i].cx;
-        k.cy = k.big ? 384.0f : 376.0f;
+        k.cy = k.big ? 410.0f : (i < 7 ? 376.0f : 500.0f);
 
         k.slider.setLookAndFeel (&lnf);
         k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -248,6 +253,7 @@ void DeepSpillEditor::setTheme (int newTheme)
     lnf.track   = pal.track;
 
     for (auto& b : bricks) { b.offset = {}; b.vel = {}; b.rot = b.spin = b.q = 0.0f; b.falling = false; }
+    themeFade = 1.0f;
     repaint();
 }
 
@@ -306,6 +312,16 @@ void DeepSpillEditor::updateBricks (float s, float dt)
                     b.vel.y += 900.0f * dt;
                     b.offset += b.vel * dt;
                     b.rot += b.spin * dt;
+
+                    // un rebote contra el piso antes de salir de escena
+                    if (b.vel.y > 260.0f && b.home.getBottom() + b.offset.y > floorY + 14.0f
+                        && b.home.getBottom() + b.offset.y < floorY + 40.0f)
+                    {
+                        b.vel.y *= -0.38f;
+                        if (dust.size() < 60)
+                            dust.push_back ({ { b.home.getCentreX() + b.offset.x, floorY + 12.0f }, 0.0f });
+                        b.spin *= -1.4f;
+                    }
                 }
             }
             else
@@ -382,7 +398,14 @@ void DeepSpillEditor::drawVoidWall (juce::Graphics& g, Point<float> hole)
         juce::Graphics::ScopedSaveState save (g);
         g.addTransform (juce::AffineTransform::rotation (q * std::atan2 (d.y, d.x), c.x, c.y));
         const auto col = b.shade == 0 ? wallB : (b.shade == 1 ? wallA : wallC);
-        g.setColour (col.interpolatedWith (Colour (0xff1b1440), juce::jmin (1.0f, q * 1.2f)));
+        const auto tint = col.interpolatedWith (Colour (0xff1b1440), juce::jmin (1.0f, q * 1.2f));
+        if (q > 0.05f) // estela hacia afuera
+        {
+            g.setColour (tint.withAlpha (0.28f));
+            g.drawLine (c.x, c.y, c.x + (c.x - hole.x) * q * 0.45f, c.y + (c.y - hole.y) * q * 0.45f,
+                        r.getHeight() * 0.7f);
+        }
+        g.setColour (tint);
         g.fillRoundedRectangle (r, 2.0f);
     }
 }
@@ -406,6 +429,21 @@ void DeepSpillEditor::timerCallback()
     slosh = juce::jlimit (-0.45f, 0.45f, slosh);
 
     time += dt;
+
+    // temblor de la pared solo al SUBIR spill
+    shake = juce::jmin (1.0f, shake * 0.90f + juce::jmax (0.0f, target - lastTarget) * 0.04f);
+    lastTarget = target;
+
+    const auto pill = themeButton (theme);
+    pillX += (pill.getX() - pillX) * 0.25f;
+    pillW += (pill.getWidth() - pillW) * 0.25f;
+
+    for (auto& d : dust) d.age += dt;
+    dust.erase (std::remove_if (dust.begin(), dust.end(), [] (const Dust& d) { return d.age > 0.6f; }), dust.end());
+    // si el DAW carga un preset con la ventana abierta, seguir su tema
+    const int saved = (int) proc.apvts.state.getProperty ("theme", theme);
+    if (saved != theme) setTheme (saved);
+    themeFade = juce::jmax (0.0f, themeFade - dt * 3.0f);
     updateBricks (target * 0.01f, dt);
     shownLevel += (proc.level.load() - shownLevel) * 0.25f;
 
@@ -469,7 +507,8 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     // la geometria del vaso se calcula antes: el agujero negro depende de ella
     const Point<float> pivot ((float) W * 0.5f - 40.0f, floorY + (dbl ? -6.0f : 16.0f));
     const float groundY = floorY + 16.0f;
-    const float theta = juce::degreesToRadians (84.0f) * (tiltS * 0.01f);
+    const float theta = juce::degreesToRadians (84.0f) * (tiltS * 0.01f)
+                      + std::sin (time * 9.0f) * shownLevel * 0.035f; // el vaso baila con el audio
     const float ct = std::cos (theta), st = std::sin (theta);
 
     auto xf = [&] (float lx, float ly) -> Point<float>
@@ -481,6 +520,10 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     // ---------- background ----------
     g.fillAll (ink);
 
+    {
+        juce::Graphics::ScopedSaveState wallState (g);
+        g.addTransform (juce::AffineTransform::translation (std::sin (time * 61.0f) * shake * 4.0f,
+                                                            std::cos (time * 47.0f) * shake * 3.0f));
     if (dark)     drawVoidWall (g, hole);
     else if (dbl) drawLegoWall (g);
     else
@@ -501,6 +544,7 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
                 g.fillRoundedRectangle (r, 2.0f);
             }
         }
+    }
     }
 
     // violet liquid running down the wall
@@ -537,6 +581,17 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
             g.fillPath (d);
             g.setColour (liquidL.withAlpha (0.6f));
             g.fillRect (xw - w * 0.25f, wallTop + 4.0f, 2.0f, juce::jmax (0.0f, len - w - 4.0f));
+
+            // gota que se desprende de la punta y cae
+            const float tip = wallTop + len + bulb * 0.3f;
+            if (i % 2 == 0 && p > 0.3f && tip < floorY - 8.0f)
+            {
+                const float u = std::fmod (time * (0.5f + 0.06f * (float) (i % 5)) + (float) i * 0.29f, 1.0f);
+                const float dy = tip + (floorY - tip) * u * u;
+                const float stretch = 1.0f + u * 0.9f;
+                g.setColour (liquid);
+                g.fillEllipse (xw - 3.5f, dy - 4.0f * stretch, 7.0f, 8.0f * stretch);
+            }
         }
     }
 
@@ -570,9 +625,14 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
     for (int i = 0; i < 3; ++i)
     {
+        g.setColour (liquidL.withAlpha (0.15f));
+        g.fillRoundedRectangle (themeButton (i), 11.0f);
+    }
+    g.setColour (liquidL);
+    g.fillRoundedRectangle (pillX, 11.0f, pillW, 22.0f, 11.0f);
+    for (int i = 0; i < 3; ++i)
+    {
         const auto r = themeButton (i);
-        g.setColour (i == theme ? liquidL : liquidL.withAlpha (0.15f));
-        g.fillRoundedRectangle (r, 11.0f);
         g.setColour (i == theme ? ink : Colours::white.withAlpha (0.75f));
         g.drawText (themeNames[i], r.toNearestInt(), juce::Justification::centred);
     }
@@ -584,6 +644,33 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
     g.drawText ("IN THE CUP  " + juce::String (oz, 1) + " oz", W - 330, 6, 170, 32, juce::Justification::centredRight);
     g.drawText ("SPILLED  " + juce::String ((int) std::round (spill)) + " %", W - 150, 6, 140, 32, juce::Justification::centredRight);
+
+    // polvo cuando un ladrillo lego pega en el piso
+    if (dbl)
+        for (auto& d : dust)
+        {
+            const float u = d.age / 0.6f;
+            g.setColour (Colour (0xffe9c7b8).withAlpha (0.55f * (1.0f - u)));
+            for (int i = -1; i <= 1; ++i)
+            {
+                const float r = 3.0f + u * 9.0f;
+                g.fillEllipse (d.p.x + (float) i * (8.0f + u * 22.0f) - r, d.p.y - u * 14.0f - r, r * 2, r * 2);
+            }
+        }
+
+    // ondas gravitacionales del agujero negro
+    if (dark && s > 0.01f)
+    {
+        juce::Graphics::ScopedSaveState ringState (g);
+        g.reduceClipRegion (0, 44, W, (int) panelY - 44);
+        for (int i = 0; i < 3; ++i)
+        {
+            const float u = std::fmod (time * 0.55f + (float) i / 3.0f, 1.0f);
+            const float r = 30.0f + (1.0f - u) * (190.0f + shownLevel * 60.0f);
+            g.setColour (Colour (0xff8f9dff).withAlpha (juce::jmin (1.0f, s * 1.5f) * 0.30f * u));
+            g.drawEllipse (hole.x - r, hole.y - r * 0.75f, r * 2, r * 1.5f, 1.0f + u * 1.5f);
+        }
+    }
 
     // ---------- cup ----------
     const Poly cup { xf (-90, 0), xf (0, 0), xf (15, -150), xf (-105, -150) };
@@ -767,7 +854,22 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     }
 
     if (dark)
+    {
+        const int n = (int) (s * 70.0f);
+        const float maxY = panelY - 4.0f; // que el polvo no pise el panel
+        for (int i = 0; i < n; ++i)
+        {
+            const float u = std::fmod (time * (0.22f + 0.02f * (float) (i % 7)) + (float) i * 0.6180339f, 1.0f);
+            const float a = (float) i * 2.39996f + u * u * 5.0f;
+            const float d = (1.0f - u * u) * (120.0f + (float) (i % 9) * 22.0f);
+            const float r = 2.2f * (1.0f - u) + 0.6f;
+            g.setColour (Colour (0xffcfd6ff).withAlpha (0.8f * u * (2.0f - u) * (1.0f - u * u * u)));
+            const float py = hole.y + std::sin (a) * d * 0.7f;
+            if (py < maxY)
+                g.fillEllipse (hole.x + std::cos (a) * d - r, py - r, r * 2, r * 2);
+        }
         drawBlackHole (g, hole, 17.0f + s * 9.0f + shownLevel * 4.0f, time);
+    }
 
     // outline + highlights
     g.setColour (ink);
@@ -809,6 +911,20 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
                               from.y + (land.y - from.y) * (u * u) - std::sin (u * juce::MathConstants<float>::pi) * 26.0f);
             drawIce (g, pos, 24.0f, u * 3.5f + (float) i);
         }
+    }
+
+    if (themeFade > 0.0f)
+    {
+        g.setColour (liquidL.withAlpha (themeFade * 0.45f));
+        g.fillRect (0.0f, 44.0f, (float) W, panelY - 44.0f);
+    }
+
+    // halo del SPILL que late con el audio
+    {
+        const auto& k0 = knobs[0];
+        const float r = 54.0f + shownLevel * 16.0f + std::sin (time * 2.5f) * 1.5f;
+        g.setColour (liquid.withAlpha (juce::jmin (0.6f, 0.10f + s * 0.15f + shownLevel * 0.4f)));
+        g.drawEllipse (k0.cx - r, k0.cy - r, r * 2, r * 2, 2.0f + shownLevel * 4.0f);
     }
 
     // ---------- knob labels ----------

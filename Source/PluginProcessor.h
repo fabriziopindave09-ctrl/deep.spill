@@ -43,7 +43,7 @@ public:
     const juce::String getName() const override { return "Deep Spill"; }
     bool acceptsMidi() const override { return false; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 4.0; }
+    double getTailLengthSeconds() const override { return 10.0; }
 
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
@@ -70,6 +70,14 @@ private:
     std::atomic<float>* pDelayTime = nullptr;
     std::atomic<float>* pFeedback = nullptr;
     std::atomic<float>* pDelayMix = nullptr;
+
+    std::atomic<float>* pOutput = nullptr;
+    std::atomic<float>* pFilter = nullptr;
+    std::atomic<float>* pWobble = nullptr;
+    std::atomic<float>* pReverb = nullptr;
+    std::atomic<float>* pRevSize = nullptr;
+    juce::SmoothedValue<float> outSm, filterSm, wobbleSm;
+    juce::Reverb reverb;
 
     juce::SmoothedValue<float> spillSm, mixSm, chorusSm, crateSm, dtimeSm, fbSm, dmixSm;
 

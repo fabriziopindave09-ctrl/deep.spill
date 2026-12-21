@@ -23,3 +23,7 @@ Doble click en una perilla = valor por defecto.
 ## Temas
 Botones arriba: OG, DOUBLE CUP (violeta vibrante, segundo vaso, ladrillos lego que caen al subir SPILL)
 y DARK MODE (liquido espacial, agujero negro que absorbe la pared). El tema se guarda con el proyecto.
+
+## Segunda fila
+FILTER y WOBBLE: cuanto aporta cada parte del efecto bajo el agua (se escalan con SPILL).
+REVERB y SIZE: cantidad y tamano. OUTPUT: volumen final (-24 a +12 dB).
