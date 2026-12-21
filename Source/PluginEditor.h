@@ -84,6 +84,7 @@ private:
     float shake = 0.0f, lastTarget = 0.0f;
     float pillX = 176.0f, pillW = 40.0f; // selector de tema que se desliza
     float themeFade = 0.0f;
+    juce::Point<float> jolt; // sacudida de toda la interfaz en la explosion
     float blast = -1.0f; // segundos desde la explosion (HARD); -1 = no exploto // fundido al cambiar de tema
 
     static constexpr int W = 760, H = 600;
