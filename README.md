@@ -13,3 +13,13 @@ y el audio suena "bajo el agua" (lowpass 24 dB/oct hasta ~380 Hz + wobble de pit
 ## Compilar local
 cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --config Release
 (Windows: Visual Studio 2022; Mac: Xcode)
+
+## Controles
+SPILL (grande, centro): efecto bajo el agua + derrame.
+Izquierda: DRY/WET, CHORUS (cantidad), RATE (velocidad del chorus).
+Derecha: DELAY (tiempo), FEEDBACK, DLY MIX.
+Doble click en una perilla = valor por defecto.
+
+## Temas
+Botones arriba: OG, DOUBLE CUP (violeta vibrante, segundo vaso, ladrillos lego que caen al subir SPILL)
+y DARK MODE (liquido espacial, agujero negro que absorbe la pared). El tema se guarda con el proyecto.

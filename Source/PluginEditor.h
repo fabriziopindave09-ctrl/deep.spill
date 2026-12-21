@@ -1,9 +1,13 @@
 #pragma once
 #include "PluginProcessor.h"
+#include <array>
 
 class KnobLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
+    // colores del tema activo
+    juce::Colour accent { 0xff8b3dff }, accentL { 0xffc197ff }, accentD { 0xff4a14a8 }, track { 0xff24103f };
+
     void drawRotarySlider (juce::Graphics&, int x, int y, int w, int h,
                            float pos, float startAngle, float endAngle, juce::Slider&) override;
 };
@@ -17,22 +21,64 @@ public:
 
     void paint (juce::Graphics&) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent&) override;
+
+    enum Theme { ogTheme = 0, doubleCup = 1, darkMode = 2 };
+    void setTheme (int newTheme);
 
 private:
+    struct Knob
+    {
+        juce::Slider slider;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> att;
+        juce::String label;
+        bool big = false;
+        float cx = 0.0f, cy = 0.0f;
+    };
+
+    struct Brick
+    {
+        juce::Rectangle<float> home;
+        int shade = 0;
+        float thr = 0.0f;                 // nivel de spill (0..1) al que se suelta
+        juce::Point<float> offset, vel;   // double cup: caida
+        float rot = 0.0f, spin = 0.0f;
+        float q = 0.0f;                   // dark mode: cuanto lo trago el agujero
+        bool falling = false;
+    };
+
+    void buildWall();
+    void updateBricks (float spill01, float dt);
+    void drawLegoWall (juce::Graphics&);
+    void drawVoidWall (juce::Graphics&, juce::Point<float> hole);
+
+    struct Particle { juce::Point<float> p, v; float life = 0, size = 3; };
+    struct Ripple   { juce::Point<float> p; float age = 0; };
+
     void timerCallback() override;
     void drawScene (juce::Graphics&);
 
     DeepSpillProcessor& proc;
     KnobLookAndFeel lnf;
-    juce::Slider knob;
-    juce::AudioProcessorValueTreeState::SliderAttachment attachment;
+    std::array<Knob, 7> knobs; // 0 = spill, 1..3 left, 4..6 right
 
     // animation state
-    float shownSpill = 0.0f;   // 0..100, smoothed
+    float shownSpill = 0.0f;       // smoothed spill (volume, puddle)
+    float tiltS = 0.0f, tiltV = 0.0f; // spring-driven cup tilt (slight overshoot)
     float slosh = 0.0f, sloshVel = 0.0f;
+    float shownLevel = 0.0f;       // audio level
+    float puddleAmt = 0.0f, wallAmt = 0.0f; // persist and dry slowly
     float time = 0.0f;
 
-    static constexpr int W = 560, H = 440;
+    std::vector<Particle> parts;
+    std::vector<Ripple> ripples;
+    juce::Point<float> landing;
+    float flow = 0.0f, spawnAcc = 0.0f, rippleAcc = 0.0f;
+    juce::Random rng;
+    std::vector<Brick> bricks;
+    int theme = ogTheme;
+
+    static constexpr int W = 760, H = 500;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DeepSpillEditor)
 };

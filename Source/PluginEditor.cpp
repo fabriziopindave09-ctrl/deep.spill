@@ -1,9 +1,10 @@
 #include "PluginEditor.h"
 #include <cmath>
+#include <algorithm>
 
 using juce::Colour;
-namespace Colours = juce::Colours;
 using juce::Point;
+namespace Colours = juce::Colours;
 
 namespace
 {
@@ -14,14 +15,71 @@ namespace
     const Colour mortar   (0xff6b5a52);
     const Colour floorC   (0xffcfd9d8);
     const Colour floorD   (0xffa9b8b8);
-    const Colour liquid   (0xff8b3dff);
-    const Colour liquidL  (0xffc197ff);
-    const Colour liquidD  (0xff5418b5);
-    const Colour accent   (0xffffc233);
+
+    struct Palette { Colour liquid, light, dark, panel, line, knobDark, track; };
+
+    Palette paletteFor (int theme)
+    {
+        if (theme == 1)   // double cup: violeta vibrante
+            return { Colour (0xffb414ff), Colour (0xffee9bff), Colour (0xff6a00c9),
+                     Colour (0xff21083a), Colour (0xff561a86), Colour (0xff5b00b0), Colour (0xff2c0a4a) };
+        if (theme == 2)   // dark mode: espacio
+            return { Colour (0xff232a63), Colour (0xffb9c6ff), Colour (0xff05060f),
+                     Colour (0xff07080f), Colour (0xff1d2140), Colour (0xff0b0e24), Colour (0xff171a33) };
+        return { Colour (0xff8b3dff), Colour (0xffc197ff), Colour (0xff5418b5),
+                 Colour (0xff1a0d2e), Colour (0xff3a2060), Colour (0xff4a14a8), Colour (0xff24103f) };
+    }
+
+    const char* themeNames[3] = { "OG", "DOUBLE CUP", "DARK MODE" };
+
+    juce::Rectangle<float> themeButton (int i)
+    {
+        const float x[3] = { 176.0f, 222.0f, 320.0f };
+        const float w[3] = { 40.0f, 92.0f, 90.0f };
+        return { x[i], 11.0f, w[i], 22.0f };
+    }
+
+    void drawStars (juce::Graphics& g, juce::Rectangle<float> a, int count, float time)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            const float x = a.getX() + std::fmod ((float) i * 0.6180339f, 1.0f) * a.getWidth();
+            const float y = a.getY() + std::fmod ((float) i * 0.7548777f + 0.31f, 1.0f) * a.getHeight();
+            const float tw = 0.55f + 0.45f * std::sin (time * (1.5f + (float) (i % 5) * 0.6f) + (float) i);
+            const float r = (i % 9 == 0) ? 1.9f : 1.0f;
+            g.setColour (Colours::white.withAlpha (juce::jlimit (0.0f, 1.0f, tw)));
+            g.fillEllipse (x - r, y - r, r * 2, r * 2);
+        }
+    }
+
+    void drawBlackHole (juce::Graphics& g, Point<float> c, float r, float time)
+    {
+        for (int i = 3; i >= 1; --i)
+        {
+            g.setColour (Colour (0xff7d6bff).withAlpha (0.09f));
+            const float rr = r * (1.0f + (float) i * 0.35f);
+            g.fillEllipse (c.x - rr, c.y - rr, rr * 2, rr * 2);
+        }
+        for (int i = 0; i < 3; ++i)
+        {
+            juce::Path arc;
+            const float rr = r * (1.12f + (float) i * 0.2f);
+            const float a = time * (3.4f - (float) i * 0.8f) + (float) i * 2.1f;
+            arc.addCentredArc (c.x, c.y, rr, rr * 0.82f, -0.35f, a, a + 4.0f, true);
+            g.setColour (i == 0 ? Colour (0xffffe2b0) : (i == 1 ? Colour (0xffff9a5c) : Colour (0xff9d7bff)));
+            g.strokePath (arc, juce::PathStrokeType (3.0f - (float) i * 0.7f, juce::PathStrokeType::curved,
+                                                     juce::PathStrokeType::rounded));
+        }
+        g.setColour (Colours::black);
+        g.fillEllipse (c.x - r, c.y - r, r * 2, r * 2);
+    }
+
+    constexpr float floorY = 292.0f;
+    constexpr float panelY = 322.0f;
 
     using Poly = std::vector<Point<float>>;
 
-    // keep the part of the polygon where (y - k*(x-cx)) >= h  (the "below the waterline" side)
+    // keep the part of the polygon where (y - k*(x-cx)) >= h  (below the waterline)
     Poly clipBelow (const Poly& in, float h, float k, float cx)
     {
         auto sd = [&] (Point<float> p) { return (p.y - k * (p.x - cx)) - h; };
@@ -52,22 +110,6 @@ namespace
         return std::abs (a) * 0.5f;
     }
 
-    void drawIce (juce::Graphics& g, Point<float> c, float size, float rot)
-    {
-        g.saveState();
-        g.addTransform (juce::AffineTransform::rotation (rot, c.x, c.y));
-        auto r = juce::Rectangle<float> (size, size).withCentre (c);
-        g.setColour (juce::Colours::white.withAlpha (0.55f));
-        g.fillRoundedRectangle (r, 4.0f);
-        g.setColour (juce::Colour (0xffd8f4ff).withAlpha (0.8f));
-        g.fillRoundedRectangle (r.reduced (size * 0.18f).translated (-size * 0.08f, -size * 0.08f), 3.0f);
-        g.setColour (ink);
-        g.drawRoundedRectangle (r, 4.0f, 2.5f);
-        g.setColour (juce::Colours::white);
-        g.drawLine (r.getX() + 5, r.getY() + 5, r.getX() + 5, r.getY() + size * 0.5f, 2.0f);
-        g.restoreState();
-    }
-
     juce::Path toPath (const Poly& p)
     {
         juce::Path path;
@@ -77,29 +119,53 @@ namespace
         path.closeSubPath();
         return path;
     }
+
+    void drawIce (juce::Graphics& g, Point<float> c, float size, float rot)
+    {
+        g.saveState();
+        g.addTransform (juce::AffineTransform::rotation (rot, c.x, c.y));
+        auto r = juce::Rectangle<float> (size, size).withCentre (c);
+        g.setColour (Colours::white.withAlpha (0.55f));
+        g.fillRoundedRectangle (r, 4.0f);
+        g.setColour (Colour (0xffd8f4ff).withAlpha (0.8f));
+        g.fillRoundedRectangle (r.reduced (size * 0.18f).translated (-size * 0.08f, -size * 0.08f), 3.0f);
+        g.setColour (ink);
+        g.drawRoundedRectangle (r, 4.0f, 2.5f);
+        g.setColour (Colours::white);
+        g.drawLine (r.getX() + 5, r.getY() + 5, r.getX() + 5, r.getY() + size * 0.5f, 2.0f);
+        g.restoreState();
+    }
 }
 
 void KnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h,
-                                        float pos, float startAngle, float endAngle, juce::Slider&)
+                                        float pos, float startAngle, float endAngle, juce::Slider& sl)
 {
-    auto b = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (6.0f);
+    auto b = juce::Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (4.0f);
     const float r = juce::jmin (b.getWidth(), b.getHeight()) * 0.5f;
     const auto c = b.getCentre();
     const float ang = startAngle + pos * (endAngle - startAngle);
+    const float sw = juce::jmax (4.0f, r * 0.14f);
+    const bool active = sl.isMouseOverOrDragging();
 
-    juce::Path track;
-    track.addCentredArc (c.x, c.y, r, r, 0, startAngle, endAngle, true);
-    g.setColour (Colour (0xff24103f));
-    g.strokePath (track, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    if (active)
+    {
+        g.setColour (accent.withAlpha (0.18f));
+        g.fillEllipse (c.x - r - 3, c.y - r - 3, (r + 3) * 2, (r + 3) * 2);
+    }
+
+    juce::Path arcTrack;
+    arcTrack.addCentredArc (c.x, c.y, r - sw * 0.5f, r - sw * 0.5f, 0, startAngle, endAngle, true);
+    g.setColour (this->track);
+    g.strokePath (arcTrack, juce::PathStrokeType (sw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
     juce::Path val;
-    val.addCentredArc (c.x, c.y, r, r, 0, startAngle, ang, true);
-    g.setColour (liquid);
-    g.strokePath (val, juce::PathStrokeType (7.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    val.addCentredArc (c.x, c.y, r - sw * 0.5f, r - sw * 0.5f, 0, startAngle, ang, true);
+    g.setColour (active ? accentL : accent);
+    g.strokePath (val, juce::PathStrokeType (sw, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-    const float kr = r - 11.0f;
-    g.setGradientFill (juce::ColourGradient (Colour (0xffb98cff), c.x - kr * 0.4f, c.y - kr * 0.5f,
-                                             Colour (0xff4a14a8), c.x + kr * 0.6f, c.y + kr * 0.7f, false));
+    const float kr = r - sw * 1.7f;
+    g.setGradientFill (juce::ColourGradient (accentL, c.x - kr * 0.4f, c.y - kr * 0.5f,
+                                             accentD, c.x + kr * 0.6f, c.y + kr * 0.7f, false));
     g.fillEllipse (c.x - kr, c.y - kr, kr * 2, kr * 2);
     g.setColour (ink);
     g.drawEllipse (c.x - kr, c.y - kr, kr * 2, kr * 2, 3.0f);
@@ -113,47 +179,275 @@ void KnobLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, 
 }
 
 DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
-    : AudioProcessorEditor (&p), proc (p),
-      attachment (p.apvts, "spill", knob)
+    : AudioProcessorEditor (&p), proc (p)
 {
+    struct Def { const char* id; const char* label; const char* suffix; int dec; bool big; float cx; };
+    const Def defs[7] = {
+        { "spill",      "SPILL",    "",     0, true,  380.0f },
+        { "mix",        "DRY/WET",  " %",   0, false,  70.0f },
+        { "chorus",     "CHORUS",   " %",   0, false, 160.0f },
+        { "chorusRate", "RATE",     " Hz",  2, false, 250.0f },
+        { "delayTime",  "DELAY",    " ms",  0, false, 510.0f },
+        { "feedback",   "FEEDBACK", " %",   0, false, 600.0f },
+        { "delayMix",   "DLY MIX",  " %",   0, false, 690.0f },
+    };
+
+    for (size_t i = 0; i < knobs.size(); ++i)
+    {
+        auto& k = knobs[i];
+        k.label = defs[i].label;
+        k.big = defs[i].big;
+        k.cx = defs[i].cx;
+        k.cy = k.big ? 384.0f : 376.0f;
+
+        k.slider.setLookAndFeel (&lnf);
+        k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        k.slider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+        k.slider.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
+        k.slider.setMouseDragSensitivity (220);
+        k.slider.setTextValueSuffix (defs[i].suffix);
+        k.slider.setNumDecimalPlacesToDisplay (defs[i].dec);
+        addAndMakeVisible (k.slider);
+        k.att = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (proc.apvts, defs[i].id, k.slider);
+    }
+
     setSize (W, H);
     setResizable (false, false);
 
-    knob.setLookAndFeel (&lnf);
-    knob.setSliderStyle (juce::Slider::RotaryVerticalDrag);
-    knob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    knob.setRotaryParameters (juce::degreesToRadians (225.0f), juce::degreesToRadians (495.0f), true);
-    knob.setDoubleClickReturnValue (true, 0.0);
-    knob.setMouseDragSensitivity (220);
-    addAndMakeVisible (knob);
-
-    shownSpill = (float) knob.getValue();
+    shownSpill = tiltS = (float) knobs[0].slider.getValue();
+    puddleAmt = wallAmt = shownSpill * 0.01f;
+    buildWall();
+    setTheme ((int) proc.apvts.state.getProperty ("theme", (int) ogTheme));
     startTimerHz (60);
 }
 
 DeepSpillEditor::~DeepSpillEditor()
 {
-    knob.setLookAndFeel (nullptr);
+    for (auto& k : knobs)
+        k.slider.setLookAndFeel (nullptr);
 }
 
 void DeepSpillEditor::resized()
 {
-    knob.setBounds ((W - 96) / 2, 322, 96, 96);
+    for (auto& k : knobs)
+    {
+        const int size = k.big ? 104 : 72;
+        k.slider.setBounds ((int) k.cx - size / 2, (int) k.cy - size / 2, size, size);
+    }
+}
+
+void DeepSpillEditor::setTheme (int newTheme)
+{
+    theme = juce::jlimit ((int) ogTheme, (int) darkMode, newTheme);
+    proc.apvts.state.setProperty ("theme", theme, nullptr); // se guarda con el proyecto
+
+    const auto pal = paletteFor (theme);
+    lnf.accent  = theme == darkMode ? Colour (0xff8f9dff) : pal.liquid;
+    lnf.accentL = pal.light;
+    lnf.accentD = pal.knobDark;
+    lnf.track   = pal.track;
+
+    for (auto& b : bricks) { b.offset = {}; b.vel = {}; b.rot = b.spin = b.q = 0.0f; b.falling = false; }
+    repaint();
+}
+
+void DeepSpillEditor::mouseDown (const juce::MouseEvent& e)
+{
+    for (int i = 0; i < 3; ++i)
+        if (themeButton (i).contains (e.position))
+            setTheme (i);
+}
+
+void DeepSpillEditor::buildWall()
+{
+    const float bh = 28.0f, bw = 70.0f;
+    int row = 0;
+    for (float y = 44.0f; y < floorY; y += bh, ++row)
+    {
+        const float off = (row % 2) ? -bw * 0.5f : 0.0f;
+        for (float x = off; x < W; x += bw)
+        {
+            Brick b;
+            b.home = { x + 2, y + 2, bw - 4, juce::jmin (bh - 4, floorY - y - 2) };
+            b.shade = (((int) std::floor (x / bw) * 7 + row * 13) % 3 + 3) % 3;
+            bricks.push_back (b);
+        }
+    }
+    const int n = (int) bricks.size();
+    for (int i = 0; i < n; ++i)
+        bricks[(size_t) i].thr = 0.04f + 0.90f * std::fmod ((float) i * 0.6180339f, 1.0f);
+}
+
+void DeepSpillEditor::updateBricks (float s, float dt)
+{
+    const Point<float> hole ((float) W * 0.5f, 190.0f);
+
+    for (auto& b : bricks)
+    {
+        if (theme == doubleCup)
+        {
+            if (! b.falling && s > b.thr)
+            {
+                b.falling = true;
+                b.vel = { (rng.nextFloat() - 0.5f) * 90.0f, -rng.nextFloat() * 70.0f };
+                b.spin = (rng.nextFloat() - 0.5f) * 7.0f;
+            }
+            else if (b.falling && s < b.thr - 0.02f) // al bajar, vuelve a encastrar
+            {
+                b.falling = false;
+                b.vel = {};
+                b.spin = 0.0f;
+            }
+
+            if (b.falling)
+            {
+                if (b.home.getY() + b.offset.y < (float) H + 40.0f)
+                {
+                    b.vel.y += 900.0f * dt;
+                    b.offset += b.vel * dt;
+                    b.rot += b.spin * dt;
+                }
+            }
+            else
+            {
+                // si cayo muy abajo, reaparece arriba de su hueco
+                if (b.offset.y > 30.0f) b.offset = { 0.0f, -30.0f };
+                b.offset *= 0.80f;
+                b.rot *= 0.80f;
+            }
+        }
+        else if (theme == darkMode)
+        {
+            // primero los mas cercanos al agujero; a 100 % no queda ninguno
+            const float dist = juce::jmin (1.0f, b.home.getCentre().getDistanceFrom (hole) / 410.0f);
+            const float start = 0.03f + 0.67f * dist + 0.06f * b.thr;
+            const float goal = juce::jlimit (0.0f, 1.0f, (s - start) / 0.20f);
+            b.q += (goal - b.q) * 0.07f;
+        }
+    }
+}
+
+void DeepSpillEditor::drawLegoWall (juce::Graphics& g)
+{
+    g.setColour (Colour (0xff160b22));
+    g.fillRect (0.0f, 44.0f, (float) W, floorY - 44.0f);
+
+    // primero los que siguen puestos, despues los que caen (por delante)
+    for (int pass = 0; pass < 2; ++pass)
+        for (auto& b : bricks)
+        {
+            if (b.falling != (pass == 1)) continue;
+            const auto r = b.home + b.offset;
+            if (r.getY() > (float) H) continue;
+
+            juce::Graphics::ScopedSaveState save (g);
+            g.addTransform (juce::AffineTransform::rotation (b.rot, r.getCentreX(), r.getCentreY()));
+            const auto col = b.shade == 0 ? wallB : (b.shade == 1 ? wallA : wallC);
+            for (int i = 0; i < 3; ++i) // los "pernos" tipo lego
+            {
+                const juce::Rectangle<float> stud (r.getX() + 7.0f + (float) i * 20.0f, r.getY() - 3.0f, 13.0f, 6.0f);
+                g.setColour (col.brighter (0.25f));
+                g.fillRoundedRectangle (stud, 2.0f);
+            }
+            g.setColour (col);
+            g.fillRoundedRectangle (r, 2.0f);
+            g.setColour (Colours::white.withAlpha (0.18f));
+            g.fillRect (r.getX() + 2, r.getY() + 2, r.getWidth() - 4, 2.0f);
+            g.setColour (ink);
+            g.drawRoundedRectangle (r, 2.0f, 1.5f);
+        }
+}
+
+void DeepSpillEditor::drawVoidWall (juce::Graphics& g, Point<float> hole)
+{
+    g.setColour (Colour (0xff02030a));
+    g.fillRect (0.0f, 44.0f, (float) W, floorY - 44.0f);
+
+    for (auto& b : bricks)
+    {
+        const float q = b.q;
+        if (q > 0.985f) continue;
+
+        // trayectoria en espiral hacia el agujero
+        const auto d = b.home.getCentre() - hole;
+        const float ease = q * q;
+        const float ang = ease * 2.6f;
+        const float keep = 1.0f - ease;
+        const Point<float> c (hole.x + (d.x * std::cos (ang) - d.y * std::sin (ang)) * keep,
+                              hole.y + (d.x * std::sin (ang) + d.y * std::cos (ang)) * keep);
+
+        auto r = b.home.withSizeKeepingCentre (b.home.getWidth() * (1.0f - q * 0.55f),
+                                               b.home.getHeight() * (1.0f - q * 0.85f)).withCentre (c);
+
+        juce::Graphics::ScopedSaveState save (g);
+        g.addTransform (juce::AffineTransform::rotation (q * std::atan2 (d.y, d.x), c.x, c.y));
+        const auto col = b.shade == 0 ? wallB : (b.shade == 1 ? wallA : wallC);
+        g.setColour (col.interpolatedWith (Colour (0xff1b1440), juce::jmin (1.0f, q * 1.2f)));
+        g.fillRoundedRectangle (r, 2.0f);
+    }
 }
 
 void DeepSpillEditor::timerCallback()
 {
-    const float target = (float) knob.getValue();
-    const float prev = shownSpill;
-    shownSpill += (target - shownSpill) * 0.22f;
-    const float vel = shownSpill - prev;
+    constexpr float dt = 1.0f / 60.0f;
+    const float target = (float) knobs[0].slider.getValue();
 
-    // spring-damper for liquid surface slosh, kicked by cup motion
-    sloshVel += (-60.0f * slosh - 6.0f * sloshVel) / 60.0f - vel * 0.045f;
-    slosh += sloshVel / 60.0f;
+    shownSpill += (target - shownSpill) * 0.22f;
+
+    // spring: the cup tilts with a little overshoot and settles
+    const float prevTilt = tiltS;
+    tiltV = (tiltV + (target - tiltS) * 0.05f) * 0.78f;
+    tiltS = juce::jlimit (0.0f, 100.0f, tiltS + tiltV);
+    const float vel = tiltS - prevTilt;
+
+    // liquid slosh, kicked by cup motion
+    sloshVel += (-60.0f * slosh - 6.0f * sloshVel) * dt - vel * 0.045f;
+    slosh += sloshVel * dt;
     slosh = juce::jlimit (-0.45f, 0.45f, slosh);
 
-    time += 1.0f / 60.0f;
+    time += dt;
+    updateBricks (target * 0.01f, dt);
+    shownLevel += (proc.level.load() - shownLevel) * 0.25f;
+
+    // puddle and wall drips grow quickly and dry slowly
+    const float st = target * 0.01f;
+    if (st > puddleAmt) puddleAmt += (st - puddleAmt) * 0.10f; else puddleAmt = std::max (st, puddleAmt - 0.0008f);
+    if (st > wallAmt)   wallAmt   += (st - wallAmt) * 0.05f;   else wallAmt   = std::max (st, wallAmt - 0.0005f);
+
+    // splash particles
+    spawnAcc += flow * 0.9f;
+    while (spawnAcc >= 1.0f)
+    {
+        spawnAcc -= 1.0f;
+        Particle p;
+        p.p = landing + Point<float> ((rng.nextFloat() - 0.5f) * 8.0f, 0.0f);
+        p.v = { (rng.nextFloat() * 2.0f - 1.0f) * 110.0f, -(70.0f + rng.nextFloat() * 170.0f) };
+        p.life = 0.8f;
+        p.size = 2.5f + rng.nextFloat() * 3.0f;
+        parts.push_back (p);
+    }
+    for (auto& p : parts)
+    {
+        p.v.y += 700.0f * dt;
+        p.p += p.v * dt;
+        p.life -= dt;
+    }
+    parts.erase (std::remove_if (parts.begin(), parts.end(),
+                                 [] (const Particle& p) { return p.life <= 0.0f || p.p.y > floorY + 26.0f; }),
+                 parts.end());
+
+    // ripples on the puddle
+    rippleAcc += dt;
+    if (flow > 0.05f && rippleAcc > 0.18f)
+    {
+        ripples.push_back ({ landing, 0.0f });
+        rippleAcc = 0.0f;
+    }
+    for (auto& r : ripples) r.age += dt;
+    ripples.erase (std::remove_if (ripples.begin(), ripples.end(),
+                                   [] (const Ripple& r) { return r.age > 1.0f; }),
+                   ripples.end());
+
     repaint();
 }
 
@@ -166,53 +460,77 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
 {
     const float spill = shownSpill;
     const float s = spill / 100.0f;
-    const float floorY = 292.0f;
+    flow = 0.0f;
+
+    const auto pal = paletteFor (theme);
+    const Colour liquid = pal.liquid, liquidL = pal.light, liquidD = pal.dark;
+    const bool dark = theme == darkMode, dbl = theme == doubleCup;
+
+    // la geometria del vaso se calcula antes: el agujero negro depende de ella
+    const Point<float> pivot ((float) W * 0.5f - 40.0f, floorY + (dbl ? -6.0f : 16.0f));
+    const float groundY = floorY + 16.0f;
+    const float theta = juce::degreesToRadians (84.0f) * (tiltS * 0.01f);
+    const float ct = std::cos (theta), st = std::sin (theta);
+
+    auto xf = [&] (float lx, float ly) -> Point<float>
+    {
+        return { pivot.x + lx * ct - ly * st, pivot.y + lx * st + ly * ct };
+    };
+    const auto hole = xf (-45.0f, -66.0f);
 
     // ---------- background ----------
     g.fillAll (ink);
 
-    // brick wall
-    g.setColour (mortar);
-    g.fillRect (0.0f, 44.0f, (float) W, floorY - 44.0f);
-    const float bh = 28.0f, bw = 70.0f;
-    int row = 0;
-    for (float y = 44.0f; y < floorY; y += bh, ++row)
+    if (dark)     drawVoidWall (g, hole);
+    else if (dbl) drawLegoWall (g);
+    else
     {
-        const float off = (row % 2) ? -bw * 0.5f : 0.0f;
-        for (float x = off; x < W; x += bw)
+        // brick wall
+        g.setColour (mortar);
+        g.fillRect (0.0f, 44.0f, (float) W, floorY - 44.0f);
+        const float bh = 28.0f, bw = 70.0f;
+        int row = 0;
+        for (float y = 44.0f; y < floorY; y += bh, ++row)
         {
-            { const int hsh = (((int) std::floor (x / bw) * 7 + row * 13) % 3 + 3) % 3;
-              g.setColour (hsh == 0 ? wallB : (hsh == 1 ? wallA : wallC)); }
-            auto r = juce::Rectangle<float> (x + 2, y + 2, bw - 4, juce::jmin (bh - 4, floorY - y - 2));
-            g.fillRoundedRectangle (r, 2.0f);
+            const float off = (row % 2) ? -bw * 0.5f : 0.0f;
+            for (float x = off; x < W; x += bw)
+            {
+                const int hsh = (((int) std::floor (x / bw) * 7 + row * 13) % 3 + 3) % 3;
+                g.setColour (hsh == 0 ? wallB : (hsh == 1 ? wallA : wallC));
+                auto r = juce::Rectangle<float> (x + 2, y + 2, bw - 4, juce::jmin (bh - 4, floorY - y - 2));
+                g.fillRoundedRectangle (r, 2.0f);
+            }
         }
     }
 
-    // violet liquid running down the wall as the knob goes up
-    if (s > 0.05f)
+    // violet liquid running down the wall
+    const float wa = wallAmt;
+    if (theme == ogTheme && wa > 0.05f)
     {
         const float wallTop = 44.0f;
         const float wallH = floorY - wallTop;
         g.setColour (ink);
-        g.fillRect (0.0f, wallTop, (float) W, 3.0f + s * 13.0f);
+        g.fillRect (0.0f, wallTop, (float) W, 3.0f + wa * 13.0f);
         g.setColour (liquid);
-        g.fillRect (0.0f, wallTop, (float) W, 1.0f + s * 11.0f);
+        g.fillRect (0.0f, wallTop, (float) W, 1.0f + wa * 11.0f);
 
-        for (int i = 0; i < 16; ++i)
+        for (int i = 0; i < 22; ++i)
         {
             const float hx = std::fmod ((float) i * 0.6180339f, 1.0f);
             const float x = 14.0f + hx * (W - 28.0f);
             const float w = 6.0f + std::fmod (i * 0.37f, 1.0f) * 9.0f;
-            const float t0 = 0.05f + 0.055f * (float) ((i * 5) % 16);
+            const float t0 = 0.05f + 0.04f * (float) ((i * 5) % 22);
             const float speed = 0.9f + std::fmod (i * 0.53f, 1.0f) * 1.6f;
-            const float p = juce::jlimit (0.0f, 1.0f, (s - t0) * speed * 2.2f);
+            const float p = juce::jlimit (0.0f, 1.0f, (wa - t0) * speed * 2.2f);
             if (p <= 0.0f) continue;
             const float len = 12.0f + p * (wallH - 14.0f);
             const float xw = x + std::sin (time * 1.2f + i) * 0.6f;
 
             juce::Path d;
             d.addRoundedRectangle (xw - w * 0.5f, wallTop, w, len, w * 0.5f);
-            d.addEllipse (xw - w * 0.5f - 1.5f, wallTop + len - w * 0.5f - 1.0f, w + 3.0f, w + 3.0f);
+            // the drop at the tip swells and pulses
+            const float bulb = w + 3.0f + std::sin (time * 3.0f + i * 1.7f) * 1.2f;
+            d.addEllipse (xw - bulb * 0.5f, wallTop + len - bulb * 0.5f - w * 0.25f, bulb, bulb);
             g.setColour (ink);
             g.strokePath (d, juce::PathStrokeType (3.0f));
             g.setColour (liquid);
@@ -223,18 +541,24 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     }
 
     // floor tiles
-    g.setColour (floorC);
-    g.fillRect (0.0f, floorY, (float) W, 322.0f - floorY);
-    g.setColour (floorD);
-    for (float x = -20; x < W; x += 90) g.drawLine (x, floorY, x - 24, 322.0f, 2.0f);
-    g.setColour (ink);
+    // en dark mode el piso tambien se oscurece a medida que se derrama
+    const float fade = dark ? juce::jlimit (0.0f, 1.0f, s * 1.15f) : 0.0f;
+    const Colour voidC (0xff02030a);
+    g.setColour (floorC.interpolatedWith (voidC, fade));
+    g.fillRect (0.0f, floorY, (float) W, panelY - floorY);
+    g.setColour (floorD.interpolatedWith (voidC, fade));
+    for (float x = -20; x < W; x += 90) g.drawLine (x, floorY, x - 24, panelY, 2.0f);
+    g.setColour (ink.interpolatedWith (voidC, fade));
     g.drawLine (0, floorY, (float) W, floorY, 3.0f);
 
     // bottom control panel
-    g.setColour (Colour (0xff1a0d2e));
-    g.fillRect (0, 322, W, H - 322);
+    g.setColour (pal.panel);
+    g.fillRect (0, (int) panelY, W, H - (int) panelY);
     g.setColour (ink);
-    g.drawLine (0, 322.0f, (float) W, 322.0f, 3.0f);
+    g.drawLine (0, panelY, (float) W, panelY, 3.0f);
+    g.setColour (pal.line);
+    g.drawLine (320.0f, panelY + 14.0f, 320.0f, (float) H - 14.0f, 1.5f);
+    g.drawLine (440.0f, panelY + 14.0f, 440.0f, (float) H - 14.0f, 1.5f);
 
     // top bar
     g.setColour (ink);
@@ -243,45 +567,82 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     g.setFont (juce::Font (juce::FontOptions (24.0f, juce::Font::bold)));
     g.drawText ("DEEP SPILL", 14, 6, 200, 32, juce::Justification::centredLeft);
 
-    const float oz = 16.0f * (1.0f - s);
-    g.setColour (juce::Colours::white.withAlpha (0.85f));
+    g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
+    for (int i = 0; i < 3; ++i)
+    {
+        const auto r = themeButton (i);
+        g.setColour (i == theme ? liquidL : liquidL.withAlpha (0.15f));
+        g.fillRoundedRectangle (r, 11.0f);
+        g.setColour (i == theme ? ink : Colours::white.withAlpha (0.75f));
+        g.drawText (themeNames[i], r.toNearestInt(), juce::Justification::centred);
+    }
+
+    // en dark mode el vaso conserva parte de su liquido
+    const float drain = dark ? 0.65f : 1.0f;
+    const float oz = 16.0f * (1.0f - s * drain);
+    g.setColour (Colours::white.withAlpha (0.85f));
     g.setFont (juce::Font (juce::FontOptions (13.0f, juce::Font::bold)));
     g.drawText ("IN THE CUP  " + juce::String (oz, 1) + " oz", W - 330, 6, 170, 32, juce::Justification::centredRight);
     g.drawText ("SPILLED  " + juce::String ((int) std::round (spill)) + " %", W - 150, 6, 140, 32, juce::Justification::centredRight);
 
-    // ---------- puddle ----------
-    const Point<float> pivot (250.0f, floorY + 16.0f);
+    // ---------- cup ----------
+    const Poly cup { xf (-90, 0), xf (0, 0), xf (15, -150), xf (-105, -150) };
+    const auto lipPt = cup[2].y > cup[3].y ? cup[2] : cup[3];
+
+    // ---------- soft shadow under the cup ----------
     {
-        const float sp = std::pow (s, 0.7f);
-        const float pw = 14.0f + sp * 400.0f;
-        const float ph = 4.0f + sp * 36.0f;
-        juce::Rectangle<float> pr (pivot.x + 40.0f - pw * 0.25f, pivot.y - ph * 0.5f + 8.0f, pw, ph);
-        g.setColour (ink);
-        g.fillEllipse (pr.expanded (3.0f));
-        g.setColour (liquid);
-        g.fillEllipse (pr);
-        g.setColour (liquidD.withAlpha (0.7f));
-        g.fillEllipse (pr.reduced (pr.getWidth() * 0.18f, pr.getHeight() * 0.28f).translated (0, pr.getHeight() * 0.12f));
+        const float scx = (cup[0].x + cup[1].x + cup[2].x + cup[3].x) * 0.25f;
+        g.setColour (Colours::black.withAlpha (0.22f));
+        g.fillEllipse (scx - 55.0f - theta * 25.0f, groundY - 2.0f, 110.0f + theta * 60.0f, 16.0f);
     }
 
-    // ---------- cup ----------
-    const float theta = juce::degreesToRadians (84.0f) * std::pow (s, 0.9f);
-    const float ct = std::cos (theta), st = std::sin (theta);
-
-    auto xf = [&] (float lx, float ly) -> Point<float>
+    // ---------- puddle ----------
+    if (puddleAmt > 0.01f)
     {
-        return { pivot.x + lx * ct - ly * st, pivot.y + lx * st + ly * ct };
-    };
+        const float sp = std::pow (puddleAmt, 0.7f);
+        const float pw = 14.0f + sp * 400.0f;
+        const float ph = 4.0f + sp * 36.0f;
+        const Point<float> pc (pivot.x + 40.0f + pw * 0.25f, groundY + 6.0f);
 
-    const Poly cup { xf (-90, 0), xf (0, 0), xf (15, -150), xf (-105, -150) };
-    const float cupArea = area (cup);
+        juce::Path blob;
+        const int N = 44;
+        for (int i = 0; i < N; ++i)
+        {
+            const float a = juce::MathConstants<float>::twoPi * (float) i / (float) N;
+            const float wob = 1.0f + 0.05f * std::sin (3.0f * a + time * 1.6f)
+                                   + 0.04f * std::sin (5.0f * a - time * 2.1f);
+            const Point<float> pt (pc.x + std::cos (a) * pw * 0.5f * wob, pc.y + std::sin (a) * ph * 0.5f * wob);
+            if (i == 0) blob.startNewSubPath (pt); else blob.lineTo (pt);
+        }
+        blob.closeSubPath();
 
+        g.setColour (ink);
+        g.strokePath (blob, juce::PathStrokeType (5.0f, juce::PathStrokeType::curved));
+        g.setColour (liquid);
+        g.fillPath (blob);
+        g.setColour (liquidD.withAlpha (0.6f));
+        g.fillEllipse (pc.x - pw * 0.30f, pc.y - ph * 0.05f, pw * 0.6f, ph * 0.4f);
+        g.setColour (liquidL.withAlpha (0.55f));
+        g.fillEllipse (pc.x - pw * 0.22f, pc.y - ph * 0.32f, pw * 0.2f, ph * 0.12f);
+
+        g.saveState();
+        g.reduceClipRegion (blob);
+        if (dark) drawStars (g, blob.getBounds(), 14 + (int) (sp * 60.0f), time);
+        for (auto& r : ripples)
+        {
+            const float rw = 12.0f + r.age * 110.0f;
+            g.setColour (liquidL.withAlpha (juce::jmax (0.0f, 0.8f * (1.0f - r.age))));
+            g.drawEllipse (r.p.x - rw * 0.5f, r.p.y - rw * 0.09f, rw, rw * 0.18f, 2.0f);
+        }
+        g.restoreState();
+    }
+
+    // ---------- liquid inside the cup ----------
     const float cx = (cup[0].x + cup[1].x) * 0.5f;
     const float k = std::tan (slosh);
+    const float cupArea = area (cup);
+    const float target = 0.78f * cupArea * (1.0f - s * drain);
 
-    const float target = 0.78f * cupArea * (1.0f - s);
-
-    // binary search the water level for the required area
     float lo = -400.0f, hi = 800.0f;
     for (int i = 0; i < 28; ++i)
     {
@@ -289,42 +650,59 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         if (area (clipBelow (cup, mid, k, cx)) > target) lo = mid; else hi = mid;
     }
     float level = (lo + hi) * 0.5f;
-    // never above the lowest rim corner
-    const auto lipPt = cup[2].y > cup[3].y ? cup[2] : cup[3];
-    level = juce::jmax (level, (lipPt.y - k * (lipPt.x - cx)));
+    level = juce::jmax (level, lipPt.y - k * (lipPt.x - cx)); // never above the lowest rim corner
 
     Poly liq = clipBelow (cup, level, k, cx);
     const bool hasLiquid = area (liq) > 20.0f && target > 20.0f;
+
+    // waves: bigger when the audio is loud or the cup is moving
+    const float amp = 1.2f + shownLevel * 9.0f + juce::jmin (8.0f, std::abs (slosh) * 40.0f);
+    auto surfY = [&] (float x)
+    {
+        return level + k * (x - cx)
+             + amp * (0.6f * std::sin (x * 0.07f + time * 3.2f) + 0.4f * std::sin (x * 0.13f - time * 4.7f))
+             + (dbl ? 1.6f * std::sin (x * 0.45f + time * 34.0f) : 0.0f); // vibracion
+    };
 
     // pour stream from the lip
     const bool atLip = hasLiquid && std::abs ((lipPt.y - k * (lipPt.x - cx)) - level) < 4.0f;
     if (atLip && theta > 0.12f)
     {
         const float sw = juce::jlimit (6.0f, 20.0f, 4.0f + theta * 12.0f);
-        const float endY = pivot.y + 8.0f;
+        const float endY = groundY + 8.0f;
+        const float sx = lipPt.x + 14.0f + theta * 14.0f;
+        landing = { sx, endY };
+        flow = juce::jlimit (0.0f, 1.0f, (sw - 4.0f) / 16.0f);
+
         juce::Path stream;
         stream.startNewSubPath (lipPt.x - 2, lipPt.y);
-        stream.quadraticTo (lipPt.x + 12.0f + theta * 8.0f, lipPt.y + 6.0f,
-                            lipPt.x + 14.0f + theta * 14.0f, endY);
+        stream.quadraticTo (lipPt.x + 12.0f + theta * 8.0f, lipPt.y + 6.0f, sx, endY);
         g.setColour (ink);
         g.strokePath (stream, juce::PathStrokeType (sw + 4.0f));
         g.setColour (liquid);
         g.strokePath (stream, juce::PathStrokeType (sw));
-
-        // splash droplets where the stream hits the floor
-        const float sx = lipPt.x + 14.0f + theta * 14.0f;
-        for (int i = 0; i < 7; ++i)
+        g.setColour (liquidL.withAlpha (0.55f));
+        g.strokePath (stream, juce::PathStrokeType (sw * 0.25f));
+        if (dark)
         {
-            const float u = std::fmod (time * 1.7f + i * 0.143f, 1.0f);
-            const float dir = (i % 2 ? 1.0f : -1.0f) * (8.0f + 9.0f * i);
-            const float dx = dir * u;
-            const float dy = -(30.0f + 6.0f * i) * 4.0f * u * (1.0f - u);
-            const float rad = 3.5f * (1.0f - u * 0.5f);
-            g.setColour (ink);
-            g.fillEllipse (sx + dx - rad - 1, endY + dy - rad - 1, rad * 2 + 2, rad * 2 + 2);
-            g.setColour (liquid);
-            g.fillEllipse (sx + dx - rad, endY + dy - rad, rad * 2, rad * 2);
+            const float len = stream.getLength();
+            g.setColour (Colours::white);
+            for (int i = 0; i < 9; ++i)
+            {
+                const auto p = stream.getPointAlongPath (len * std::fmod (time * 1.3f + (float) i * 0.111f, 1.0f));
+                g.fillEllipse (p.x - 1.2f + (float) (i % 3 - 1) * sw * 0.25f, p.y - 1.2f, 2.4f, 2.4f);
+            }
         }
+    }
+
+    // splash particles
+    for (auto& p : parts)
+    {
+        const float rad = p.size * juce::jlimit (0.3f, 1.0f, p.life + 0.2f);
+        g.setColour (ink);
+        g.fillEllipse (p.p.x - rad - 1.5f, p.p.y - rad - 1.5f, rad * 2 + 3, rad * 2 + 3);
+        g.setColour (liquid);
+        g.fillEllipse (p.p.x - rad, p.p.y - rad, rad * 2, rad * 2);
     }
 
     // glass body
@@ -334,54 +712,88 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
 
     if (hasLiquid)
     {
-        const auto lp = toPath (liq);
+        const auto lbounds = toPath (liq).getBounds();
+        const auto cb = cupPath.getBounds();
+        const float x0 = cb.getX() - 6.0f, x1 = cb.getRight() + 6.0f;
+
+        juce::Path surface;
+        surface.startNewSubPath (x0, surfY (x0));
+        for (float x = x0 + 4.0f; x <= x1; x += 4.0f) surface.lineTo (x, surfY (x));
+
+        juce::Path body (surface);
+        body.lineTo (x1, cb.getBottom() + 200.0f);
+        body.lineTo (x0, cb.getBottom() + 200.0f);
+        body.closeSubPath();
+
         g.saveState();
         g.reduceClipRegion (cupPath);
-        g.setGradientFill (juce::ColourGradient (liquid, cup[3].x, level, liquidD, cup[0].x, pivot.y, false));
-        g.fillPath (lp);
+        g.setGradientFill (juce::ColourGradient (liquid, cx, level, liquidD, cx, pivot.y + 40.0f, false));
+        g.fillPath (body);
 
-        // bubbles rising
-        g.setColour (juce::Colours::white.withAlpha (0.45f));
-        for (int i = 0; i < 6; ++i)
+        if (dark) drawStars (g, cb, 46, time);
+
+        // bubbles: more of them when the audio is louder
+        const int nb = 4 + (int) (shownLevel * 10.0f);
+        g.setColour (Colours::white.withAlpha (0.45f));
+        for (int i = 0; i < nb; ++i)
         {
-            const float ph = std::fmod (time * (0.25f + 0.07f * i) + i * 0.37f, 1.0f);
-            const auto bb = liq.empty() ? Point<float>() : lp.getBounds().getCentre();
-            const float bx = bb.x + std::sin (i * 2.3f + time * 1.4f) * lp.getBounds().getWidth() * 0.28f;
-            const float by = lp.getBounds().getBottom() - ph * lp.getBounds().getHeight();
-            g.drawEllipse (bx - 3, by - 3, 6, 6, 1.5f);
+            const float ph = std::fmod (time * (0.25f + 0.07f * (float) (i % 7)) + (float) i * 0.37f, 1.0f);
+            const float bx = lbounds.getCentreX() + std::sin ((float) i * 2.3f + time * 1.4f) * lbounds.getWidth() * 0.28f;
+            const float by = lbounds.getBottom() - ph * lbounds.getHeight();
+            const float br = 2.5f + (float) (i % 3);
+            g.drawEllipse (bx - br, by - br, br * 2, br * 2, 1.5f);
         }
 
-        // ice cubes floating at the surface (they slide to the lip and fall out as it spills)
+        // ice cubes floating at the surface; they slide to the lip and fall out as it spills
         {
             const float restX[3] = { -0.28f, 0.05f, 0.30f };
             const float thr[3]   = { 0.45f, 0.60f, 0.75f };
-            const auto lb = lp.getBounds();
             for (int i = 0; i < 3; ++i)
             {
                 if (s >= thr[i]) continue;
                 const float t = juce::jlimit (0.0f, 1.0f, (s - (thr[i] - 0.15f)) / 0.15f);
-                float x = lb.getCentreX() + restX[i] * lb.getWidth();
+                float x = lbounds.getCentreX() + restX[i] * lbounds.getWidth();
                 x += (lipPt.x - 16.0f - x) * t * t;
-                const float bob = std::sin (time * 1.6f + i * 2.1f) * 2.0f;
-                const float y = level + k * (x - cx) + bob + 2.0f;
-                drawIce (g, { x, y }, 24.0f, slosh * 1.5f + theta * 0.4f + i * 0.6f + bob * 0.05f);
+                const float y = surfY (x) + 3.0f;
+                const float tilt = std::cos (x * 0.07f + time * 3.2f) * amp * 0.05f;
+                drawIce (g, { x, y }, 24.0f, slosh * 1.5f + theta * 0.4f + (float) i * 0.6f + tilt);
             }
         }
 
-        // surface line
-        g.setColour (Colours::white.withAlpha (0.7f));
-        g.drawLine (cup[0].x - 200, level + k * (cup[0].x - 200 - cx),
-                    cup[1].x + 200, level + k * (cup[1].x + 200 - cx), 2.0f);
+        // foamy surface line
+        g.setColour (liquidL.withAlpha (0.9f));
+        g.strokePath (surface, juce::PathStrokeType (3.0f));
         g.restoreState();
     }
 
-    // outline + highlight + rim
+    if (dark)
+        drawBlackHole (g, hole, 17.0f + s * 9.0f + shownLevel * 4.0f, time);
+
+    // outline + highlights
     g.setColour (ink);
     g.strokePath (cupPath, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
     {
         auto h1 = xf (-78, -14), h2 = xf (-90, -120);
         g.setColour (Colours::white.withAlpha (0.55f));
         g.drawLine (h1.x, h1.y, h2.x, h2.y, 4.0f);
+        auto h3 = xf (-84, -128), h4 = xf (-84, -138);
+        g.drawLine (h3.x, h3.y, h4.x, h4.y, 4.0f);
+    }
+
+    // double cup: segundo vaso encastrado abajo del principal
+    if (dbl)
+    {
+        const auto outer = toPath ({ xf (-93, 22), xf (3, 22), xf (10, -48), xf (-100, -48) });
+        g.setColour (Colour (0xfff1eaff).withAlpha (0.94f));
+        g.fillPath (outer);
+        g.setColour (ink);
+        g.strokePath (outer, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        const auto a1 = xf (-100, -48), a2 = xf (10, -48);
+        g.setColour (Colours::white);
+        g.drawLine (a1.x, a1.y, a2.x, a2.y, 5.0f);
+        const auto b1 = xf (-82, 10), b2 = xf (-91, -38);
+        g.setColour (Colour (0xffc9b8ea));
+        g.drawLine (b1.x, b1.y, b2.x, b2.y, 4.0f);
     }
 
     // ice cubes that fell out of the cup
@@ -391,20 +803,24 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         {
             if (s < thr[i]) continue;
             const float u = juce::jlimit (0.0f, 1.0f, (s - thr[i]) / 0.10f);
-            const Point<float> land (pivot.x + 120.0f + i * 55.0f, pivot.y + 2.0f + (i % 2) * 7.0f);
+            const Point<float> land (pivot.x + 120.0f + (float) i * 55.0f, groundY + 2.0f + (float) (i % 2) * 7.0f);
             const Point<float> from (lipPt.x - 6.0f, lipPt.y);
-            const float e = u * u;
             Point<float> pos (from.x + (land.x - from.x) * u,
-                              from.y + (land.y - from.y) * e - std::sin (u * juce::MathConstants<float>::pi) * 26.0f);
-            drawIce (g, pos, 24.0f, u * 3.5f + i);
+                              from.y + (land.y - from.y) * (u * u) - std::sin (u * juce::MathConstants<float>::pi) * 26.0f);
+            drawIce (g, pos, 24.0f, u * 3.5f + (float) i);
         }
     }
 
-    // ---------- knob label ----------
-    g.setColour (liquidL);
-    g.setFont (juce::Font (juce::FontOptions (12.0f, juce::Font::bold)));
-    g.drawText ("SPILL", (W - 96) / 2, 416, 96, 18, juce::Justification::centred);
-    g.setColour (juce::Colours::white);
-    g.drawText (juce::String ((int) std::round ((float) knob.getValue())), (W - 96) / 2 - 70, 360, 60, 20,
-                juce::Justification::centredRight);
+    // ---------- knob labels ----------
+    for (auto& kb : knobs)
+    {
+        const float bottom = kb.cy + (kb.big ? 52.0f : 36.0f);
+        g.setColour (liquidL);
+        g.setFont (juce::Font (juce::FontOptions (kb.big ? 13.0f : 11.0f, juce::Font::bold)));
+        g.drawText (kb.label, (int) kb.cx - 50, (int) bottom + 1, 100, 16, juce::Justification::centred);
+        g.setColour (Colours::white.withAlpha (0.85f));
+        g.setFont (juce::Font (juce::FontOptions (11.0f)));
+        g.drawText (kb.slider.getTextFromValue (kb.slider.getValue()),
+                    (int) kb.cx - 50, (int) bottom + 15, 100, 16, juce::Justification::centred);
+    }
 }

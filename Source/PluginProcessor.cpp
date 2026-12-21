@@ -7,16 +7,28 @@ DeepSpillProcessor::DeepSpillProcessor()
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "STATE", createLayout())
 {
-    spillParam = apvts.getRawParameterValue ("spill");
+    pSpill      = apvts.getRawParameterValue ("spill");
+    pMix        = apvts.getRawParameterValue ("mix");
+    pChorus     = apvts.getRawParameterValue ("chorus");
+    pChorusRate = apvts.getRawParameterValue ("chorusRate");
+    pDelayTime  = apvts.getRawParameterValue ("delayTime");
+    pFeedback   = apvts.getRawParameterValue ("feedback");
+    pDelayMix   = apvts.getRawParameterValue ("delayMix");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLayout()
 {
-    juce::AudioProcessorValueTreeState::ParameterLayout layout;
-    layout.add (std::make_unique<juce::AudioParameterFloat> (
-        juce::ParameterID { "spill", 1 }, "Spill",
-        juce::NormalisableRange<float> (0.0f, 100.0f, 0.1f), 0.0f));
-    return layout;
+    using F = juce::AudioParameterFloat;
+    using R = juce::NormalisableRange<float>;
+    juce::AudioProcessorValueTreeState::ParameterLayout l;
+    l.add (std::make_unique<F> (juce::ParameterID { "spill", 1 },      "Spill",        R (0.0f, 100.0f, 0.1f), 0.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "mix", 1 },        "Dry/Wet",      R (0.0f, 100.0f, 1.0f), 100.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "chorus", 1 },     "Chorus",       R (0.0f, 100.0f, 1.0f), 0.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "chorusRate", 1 }, "Chorus Rate",  R (0.1f, 5.0f, 0.01f, 0.5f), 0.8f));
+    l.add (std::make_unique<F> (juce::ParameterID { "delayTime", 1 },  "Delay Time",   R (20.0f, 1000.0f, 1.0f, 0.5f), 350.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "feedback", 1 },   "Feedback",     R (0.0f, 90.0f, 1.0f), 35.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "delayMix", 1 },   "Delay Mix",    R (0.0f, 100.0f, 1.0f), 0.0f));
+    return l;
 }
 
 bool DeepSpillProcessor::isBusesLayoutSupported (const BusesLayout& l) const
@@ -30,11 +42,16 @@ bool DeepSpillProcessor::isBusesLayoutSupported (const BusesLayout& l) const
 void DeepSpillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     sr = sampleRate;
-    const int maxDelay = (int) (sr * 0.05) + 8;
-    for (auto& b : delayBuf)
-        b.assign ((size_t) maxDelay, 0.0f);
-    writePos = 0;
-    lfoPhase1 = lfoPhase2 = 0.0;
+    const int shortSize = (int) (sr * 0.05) + 8;
+    const int echoSize  = (int) (sr * 1.2) + 8;
+    for (int ch = 0; ch < 2; ++ch)
+    {
+        wobble[ch].prepare (shortSize);
+        chorus[ch].prepare (shortSize);
+        echo[ch].prepare (echoSize);
+        fbLp[ch] = 0.0f;
+    }
+    lfo1 = lfo2 = chorusPhase = 0.0;
 
     juce::dsp::ProcessSpec spec { sr, (juce::uint32) samplesPerBlock, 2 };
     for (auto* f : { &lp1, &lp2 })
@@ -46,8 +63,18 @@ void DeepSpillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
         f->reset();
     }
 
-    spillSm.reset (sr, 0.06);
-    spillSm.setCurrentAndTargetValue (spillParam->load());
+    auto init = [this] (juce::SmoothedValue<float>& sm, std::atomic<float>* p, double secs)
+    {
+        sm.reset (sr, secs);
+        sm.setCurrentAndTargetValue (p->load());
+    };
+    init (spillSm, pSpill, 0.06);
+    init (mixSm, pMix, 0.05);
+    init (chorusSm, pChorus, 0.05);
+    init (crateSm, pChorusRate, 0.1);
+    init (dtimeSm, pDelayTime, 0.15);
+    init (fbSm, pFeedback, 0.05);
+    init (dmixSm, pDelayMix, 0.05);
 }
 
 void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
@@ -56,59 +83,87 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
 
     const int numCh = juce::jmin (2, buffer.getNumChannels());
     const int numSamples = buffer.getNumSamples();
-    const int size = (int) delayBuf[0].size();
 
     for (int i = getTotalNumInputChannels(); i < getTotalNumOutputChannels(); ++i)
         buffer.clear (i, 0, numSamples);
 
-    spillSm.setTargetValue (spillParam->load());
+    spillSm.setTargetValue (pSpill->load());
+    mixSm.setTargetValue (pMix->load());
+    chorusSm.setTargetValue (pChorus->load());
+    crateSm.setTargetValue (pChorusRate->load());
+    dtimeSm.setTargetValue (pDelayTime->load());
+    fbSm.setTargetValue (pFeedback->load());
+    dmixSm.setTargetValue (pDelayMix->load());
+
     const float nyquistCap = (float) (sr * 0.45);
+    const double twoPi = juce::MathConstants<double>::twoPi;
+    float peak = 0.0f;
 
     for (int n = 0; n < numSamples; ++n)
     {
-        const float s = spillSm.getNextValue() * 0.01f; // 0..1
+        const float s    = spillSm.getNextValue() * 0.01f;
+        const float mixV = mixSm.getNextValue() * 0.01f;
+        const float cM   = chorusSm.getNextValue() * 0.01f;
+        const float cR   = crateSm.getNextValue();
+        const float dT   = dtimeSm.getNextValue() * 0.001f * (float) sr;
+        const float fb   = fbSm.getNextValue() * 0.01f;
+        const float dM   = dmixSm.getNextValue() * 0.01f;
 
         if ((n & 31) == 0)
         {
-            // 20 kHz -> ~380 Hz, curved so the first half of the knob is subtle
             const float cutoff = juce::jmin (nyquistCap,
                                              20000.0f * std::pow (380.0f / 20000.0f, std::pow (s, 0.65f)));
             lp1.setCutoffFrequency (cutoff);
             lp2.setCutoffFrequency (cutoff);
         }
 
-        lfoPhase1 += 0.35 / sr;  if (lfoPhase1 >= 1.0) lfoPhase1 -= 1.0;
-        lfoPhase2 += 0.83 / sr;  if (lfoPhase2 >= 1.0) lfoPhase2 -= 1.0;
+        lfo1 += 0.35 / sr;  if (lfo1 >= 1.0) lfo1 -= 1.0;
+        lfo2 += 0.83 / sr;  if (lfo2 >= 1.0) lfo2 -= 1.0;
+        chorusPhase += (double) cR / sr;  if (chorusPhase >= 1.0) chorusPhase -= 1.0;
 
         for (int ch = 0; ch < numCh; ++ch)
         {
             auto* data = buffer.getWritePointer (ch);
-            auto& db = delayBuf[ch];
+            const float in = data[n];
 
-            db[(size_t) writePos] = data[n];
-
-            // slightly different phase per channel for a wide, watery feel
+            // ---- underwater: wobble + low-pass ----
+            wobble[ch].write (in);
             const double off = ch == 0 ? 0.0 : 0.23;
-            const float mod = 0.6f * (float) std::sin (juce::MathConstants<double>::twoPi * (lfoPhase1 + off))
-                            + 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * (lfoPhase2 + off * 1.7));
-
-            float d = s * (float) (sr * 0.004) + s * (float) (sr * 0.003) * mod;
-            d = juce::jlimit (0.0f, (float) (size - 4), d);
-
-            float rp = (float) writePos - d;
-            if (rp < 0.0f) rp += (float) size;
-            const int i0 = (int) rp;
-            const int i1 = (i0 + 1) % size;
-            const float fr = rp - (float) i0;
-            const float wobbled = db[(size_t) i0] * (1.0f - fr) + db[(size_t) i1] * fr;
-
-            float y = lp1.processSample (ch, wobbled);
+            const float mod = 0.6f * (float) std::sin (twoPi * (lfo1 + off))
+                            + 0.4f * (float) std::sin (twoPi * (lfo2 + off * 1.7));
+            const float d = s * (float) (sr * 0.004) + s * (float) (sr * 0.003) * mod;
+            float y = lp1.processSample (ch, wobble[ch].read (d));
             y = lp2.processSample (ch, y);
-            data[n] = y * (1.0f + 0.35f * s); // small make-up for lost level
+            y *= 1.0f + 0.35f * s;
+
+            // ---- chorus (two voices) ----
+            chorus[ch].write (y);
+            const double co = ch == 0 ? 0.0 : 0.25;
+            const float d1 = (float) sr * (0.012f + 0.004f * (float) std::sin (twoPi * (chorusPhase + co)));
+            const float d2 = (float) sr * (0.018f + 0.005f * (float) std::sin (twoPi * (chorusPhase * 0.73 + co + 0.5)));
+            const float cw = 0.5f * (chorus[ch].read (d1) + chorus[ch].read (d2));
+            y = y * (1.0f - 0.4f * cM) + cw * cM * 0.9f;
+
+            // ---- delay (darkening feedback) ----
+            const float echoSig = echo[ch].read (dT);
+            fbLp[ch] += 0.4f * (echoSig - fbLp[ch]);
+            echo[ch].write (y + fbLp[ch] * fb);
+            y += echoSig * dM;
+
+            const float out = in * (1.0f - mixV) + y * mixV;
+            data[n] = out;
+            peak = juce::jmax (peak, std::abs (out));
         }
 
-        if (++writePos >= size) writePos = 0;
+        for (int ch = 0; ch < 2; ++ch)
+        {
+            wobble[ch].advance();
+            chorus[ch].advance();
+            echo[ch].advance();
+        }
     }
+
+    level.store (juce::jmax (juce::jmin (peak, 1.0f), level.load() * 0.85f));
 }
 
 juce::AudioProcessorEditor* DeepSpillProcessor::createEditor()
