@@ -27,3 +27,7 @@ y DARK MODE (liquido espacial, agujero negro que absorbe la pared). El tema se g
 ## Segunda fila
 FILTER y WOBBLE: cuanto aporta cada parte del efecto bajo el agua (se escalan con SPILL).
 REVERB y SIZE: cantidad y tamano. OUTPUT: volumen final (-24 a +12 dB).
+
+## Tema HARD
+Liquido verde fluorescente. Perilla TRIGGER (comprime y satura suave; solo actua con este tema).
+Al derramarse casi todo, explota; bajando SPILL de 60 se rearma.

@@ -19,6 +19,7 @@ DeepSpillProcessor::DeepSpillProcessor()
     pWobble     = apvts.getRawParameterValue ("wobbleAmt");
     pReverb     = apvts.getRawParameterValue ("reverb");
     pRevSize    = apvts.getRawParameterValue ("reverbSize");
+    pTrigger    = apvts.getRawParameterValue ("trigger");
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLayout()
@@ -38,6 +39,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout DeepSpillProcessor::createLa
     l.add (std::make_unique<F> (juce::ParameterID { "wobbleAmt", 2 },  "Wobble Depth", R (0.0f, 100.0f, 1.0f), 100.0f));
     l.add (std::make_unique<F> (juce::ParameterID { "reverb", 2 },     "Reverb",       R (0.0f, 100.0f, 1.0f), 0.0f));
     l.add (std::make_unique<F> (juce::ParameterID { "reverbSize", 2 }, "Reverb Size",  R (0.0f, 100.0f, 1.0f), 60.0f));
+    l.add (std::make_unique<F> (juce::ParameterID { "trigger", 3 },    "Trigger",      R (0.0f, 100.0f, 1.0f), 0.0f));
     return l;
 }
 
@@ -100,6 +102,9 @@ void DeepSpillProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     rp0.wetLevel = 0.35f * rv0;
     reverb.setParameters (rp0);
     reverb.setSampleRate (sr);
+    trigSm.reset (sr, 0.05);
+    trigSm.setCurrentAndTargetValue (hardOn.load() ? pTrigger->load() : 0.0f);
+    compEnv = 0.0f;
     reverb.reset();
 }
 
@@ -134,6 +139,10 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
     rp.dryLevel = 0.5f * (1.0f - 0.4f * rv);
     rp.wetLevel = 0.35f * rv;
     reverb.setParameters (rp);
+
+    trigSm.setTargetValue (hardOn.load() ? pTrigger->load() : 0.0f);
+    const float attack  = 1.0f - std::exp (-1.0f / (0.004f * (float) sr));
+    const float release = 1.0f - std::exp (-1.0f / (0.090f * (float) sr));
 
     const float nyquistCap = (float) (sr * 0.45);
     const double twoPi = juce::MathConstants<double>::twoPi;
@@ -202,9 +211,35 @@ void DeepSpillProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::M
         if (numCh == 2) reverb.processStereo (&wet[0], &wet[1], 1);
         else            reverb.processMono (&wet[0], 1);
 
+        float mixed[2] { 0.0f, 0.0f };
+        float detector = 0.0f;
         for (int ch = 0; ch < numCh; ++ch)
         {
-            const float out = (dry[ch] * (1.0f - mixV) + wet[ch] * mixV) * gain;
+            mixed[ch] = dry[ch] * (1.0f - mixV) + wet[ch] * mixV;
+            detector = juce::jmax (detector, std::abs (mixed[ch]));
+        }
+
+        // TRIGGER: compresor (estereo enlazado) + saturacion suave, con ganancia compensada
+        const float tr = trigSm.getNextValue() * 0.01f;
+        compEnv += (detector > compEnv ? attack : release) * (detector - compEnv);
+        if (tr > 0.0f)
+        {
+            constexpr float thresh = 0.125f; // -18 dB
+            const float ratio = 1.0f + 3.0f * tr;
+            const float comp = compEnv > thresh ? std::pow (compEnv / thresh, 1.0f / ratio - 1.0f) : 1.0f;
+            const float makeup = juce::Decibels::decibelsToGain (7.0f * tr);
+            const float drive = 1.0f + 2.0f * tr;
+
+            for (int ch = 0; ch < numCh; ++ch)
+            {
+                const float squashed = std::tanh (mixed[ch] * comp * makeup * drive) / drive;
+                mixed[ch] += tr * (squashed - mixed[ch]);
+            }
+        }
+
+        for (int ch = 0; ch < numCh; ++ch)
+        {
+            const float out = mixed[ch] * gain;
             buffer.getWritePointer (ch)[n] = out;
             peak = juce::jmax (peak, std::abs (out));
         }
@@ -235,7 +270,10 @@ void DeepSpillProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
+            {
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+            hardOn = (int) apvts.state.getProperty ("theme", 0) == 3;
+        }
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()

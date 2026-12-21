@@ -58,6 +58,7 @@ public:
 
     // smoothed output level (0..1) read by the editor so the liquid reacts to the audio
     std::atomic<float> level { 0.0f };
+    std::atomic<bool> hardOn { false }; // TRIGGER solo actua con el tema HARD
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
@@ -78,6 +79,9 @@ private:
     std::atomic<float>* pRevSize = nullptr;
     juce::SmoothedValue<float> outSm, filterSm, wobbleSm;
     juce::Reverb reverb;
+    std::atomic<float>* pTrigger = nullptr;
+    juce::SmoothedValue<float> trigSm;
+    float compEnv = 0.0f;
 
     juce::SmoothedValue<float> spillSm, mixSm, chorusSm, crateSm, dtimeSm, fbSm, dmixSm;
 

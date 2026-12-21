@@ -23,7 +23,7 @@ public:
     void resized() override;
     void mouseDown (const juce::MouseEvent&) override;
 
-    enum Theme { ogTheme = 0, doubleCup = 1, darkMode = 2 };
+    enum Theme { ogTheme = 0, doubleCup = 1, darkMode = 2, hardMode = 3 };
     void setTheme (int newTheme);
 
 private:
@@ -48,6 +48,8 @@ private:
     };
 
     void buildWall();
+    void drawHardWall (juce::Graphics&, juce::Point<float> origin);
+    void drawNuke (juce::Graphics&, juce::Point<float> origin);
     void updateBricks (float spill01, float dt);
     void drawLegoWall (juce::Graphics&);
     void drawVoidWall (juce::Graphics&, juce::Point<float> hole);
@@ -60,7 +62,7 @@ private:
 
     DeepSpillProcessor& proc;
     KnobLookAndFeel lnf;
-    std::array<Knob, 12> knobs; // 0 = spill, 1..6 primera fila, 7..11 segunda
+    std::array<Knob, 13> knobs; // 12 = TRIGGER (solo HARD); // 0 = spill, 1..6 primera fila, 7..11 segunda
 
     // animation state
     float shownSpill = 0.0f;       // smoothed spill (volume, puddle)
@@ -81,7 +83,8 @@ private:
     std::vector<Dust> dust;
     float shake = 0.0f, lastTarget = 0.0f;
     float pillX = 176.0f, pillW = 40.0f; // selector de tema que se desliza
-    float themeFade = 0.0f; // fundido al cambiar de tema
+    float themeFade = 0.0f;
+    float blast = -1.0f; // segundos desde la explosion (HARD); -1 = no exploto // fundido al cambiar de tema
 
     static constexpr int W = 760, H = 600;
 

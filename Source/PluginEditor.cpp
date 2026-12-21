@@ -20,6 +20,9 @@ namespace
 
     Palette paletteFor (int theme)
     {
+        if (theme == 3)   // hard: verde fluorescente
+            return { Colour (0xff39ff14), Colour (0xffc6ffb0), Colour (0xff0d8f00),
+                     Colour (0xff071207), Colour (0xff1c4418), Colour (0xff147a08), Colour (0xff102b0c) };
         if (theme == 1)   // double cup: violeta vibrante
             return { Colour (0xffb414ff), Colour (0xffee9bff), Colour (0xff6a00c9),
                      Colour (0xff21083a), Colour (0xff561a86), Colour (0xff5b00b0), Colour (0xff2c0a4a) };
@@ -30,12 +33,12 @@ namespace
                  Colour (0xff1a0d2e), Colour (0xff3a2060), Colour (0xff4a14a8), Colour (0xff24103f) };
     }
 
-    const char* themeNames[3] = { "OG", "DOUBLE CUP", "DARK MODE" };
+    const char* themeNames[4] = { "OG", "DOUBLE CUP", "DARK MODE", "HARD" };
 
     juce::Rectangle<float> themeButton (int i)
     {
-        const float x[3] = { 176.0f, 222.0f, 320.0f };
-        const float w[3] = { 40.0f, 92.0f, 90.0f };
+        const float x[4] = { 176.0f, 222.0f, 320.0f, 416.0f };
+        const float w[4] = { 40.0f, 92.0f, 90.0f, 50.0f };
         return { x[i], 11.0f, w[i], 22.0f };
     }
 
@@ -182,7 +185,7 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     struct Def { const char* id; const char* label; const char* suffix; int dec; bool big; float cx; };
-    const Def defs[12] = {
+    const Def defs[13] = {
         { "spill",      "SPILL",    "",     0, true,  380.0f },
         { "mix",        "DRY/WET",  " %",   0, false,  70.0f },
         { "chorus",     "CHORUS",   " %",   0, false, 160.0f },
@@ -195,6 +198,7 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
         { "reverb",     "REVERB",   " %",   0, false, 510.0f },
         { "reverbSize", "SIZE",     " %",   0, false, 600.0f },
         { "output",     "OUTPUT",   " dB",  1, false, 690.0f },
+        { "trigger",    "TRIGGER",  " %",   0, false, 380.0f },
     };
 
     for (size_t i = 0; i < knobs.size(); ++i)
@@ -203,7 +207,7 @@ DeepSpillEditor::DeepSpillEditor (DeepSpillProcessor& p)
         k.label = defs[i].label;
         k.big = defs[i].big;
         k.cx = defs[i].cx;
-        k.cy = k.big ? 410.0f : (i < 7 ? 376.0f : 500.0f);
+        k.cy = k.big ? 410.0f : (i < 7 ? 376.0f : (i == 12 ? 528.0f : 500.0f));
 
         k.slider.setLookAndFeel (&lnf);
         k.slider.setSliderStyle (juce::Slider::RotaryVerticalDrag);
@@ -236,14 +240,17 @@ void DeepSpillEditor::resized()
 {
     for (auto& k : knobs)
     {
-        const int size = k.big ? 104 : 72;
+        const int size = k.big ? 104 : (&k == &knobs[12] ? 62 : 72);
         k.slider.setBounds ((int) k.cx - size / 2, (int) k.cy - size / 2, size, size);
     }
 }
 
 void DeepSpillEditor::setTheme (int newTheme)
 {
-    theme = juce::jlimit ((int) ogTheme, (int) darkMode, newTheme);
+    theme = juce::jlimit ((int) ogTheme, (int) hardMode, newTheme);
+    proc.hardOn = theme == hardMode;
+    knobs[12].slider.setVisible (theme == hardMode);
+    blast = -1.0f;
     proc.apvts.state.setProperty ("theme", theme, nullptr); // se guarda con el proyecto
 
     const auto pal = paletteFor (theme);
@@ -259,7 +266,7 @@ void DeepSpillEditor::setTheme (int newTheme)
 
 void DeepSpillEditor::mouseDown (const juce::MouseEvent& e)
 {
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
         if (themeButton (i).contains (e.position))
             setTheme (i);
 }
@@ -410,6 +417,116 @@ void DeepSpillEditor::drawVoidWall (juce::Graphics& g, Point<float> hole)
     }
 }
 
+void DeepSpillEditor::drawHardWall (juce::Graphics& g, Point<float> origin)
+{
+    g.setColour (Colour (0xff050a05));
+    g.fillRect (0.0f, 44.0f, (float) W, floorY - 44.0f);
+    const float shockR = blast < 0.0f ? -1.0f : blast * 520.0f;
+
+    for (auto& b : bricks)
+    {
+        auto r = b.home;
+        float alpha = 1.0f;
+        const auto d = r.getCentre() - origin;
+        const float dist = d.getDistanceFromOrigin();
+
+        if (shockR > dist) // la onda expansiva lo arranca y lo desintegra
+        {
+            const float u = (shockR - dist) / 220.0f;
+            if (u >= 1.0f) continue;
+            r += d * (u * 0.55f);
+            alpha = 1.0f - u;
+        }
+        const auto col = b.shade == 0 ? wallB : (b.shade == 1 ? wallA : wallC);
+        g.setColour (col.interpolatedWith (Colour (0xffeaffd0), shockR > dist ? alpha : 0.0f).withAlpha (alpha));
+        g.fillRoundedRectangle (r, 2.0f);
+    }
+}
+
+void DeepSpillEditor::drawNuke (juce::Graphics& g, Point<float> o)
+{
+    const float t = blast;
+    juce::Graphics::ScopedSaveState save (g);
+    g.reduceClipRegion (0, 44, W, (int) panelY - 44);
+
+    auto ramp = [t] (float from, float to) { return juce::jlimit (0.0f, 1.0f, (t - from) / (to - from)); };
+
+    // desaparece todo: vaso, charco, piso y lo que quede
+    g.setColour (Colour (0xff020502).withAlpha (ramp (0.6f, 2.0f)));
+    g.fillRect (0, 44, W, (int) panelY - 44);
+
+    // onda expansiva
+    if (t < 1.3f)
+    {
+        const float r = t * 520.0f;
+        g.setColour (Colour (0xffd9ffc4).withAlpha (1.0f - t / 1.3f));
+        g.drawEllipse (o.x - r, o.y - r * 0.35f, r * 2, r * 0.7f, 7.0f);
+    }
+
+    // el hongo
+    const float fade = 1.0f - ramp (3.0f, 4.8f);
+    if (fade > 0.0f)
+    {
+        const float rise = 1.0f - std::pow (1.0f - ramp (0.05f, 2.4f), 3.0f);
+        const float capY = o.y - 20.0f - rise * 185.0f - ramp (2.4f, 4.8f) * 20.0f;
+        const float grow = 0.25f + rise * 0.75f;
+
+        auto puff = [&] (float x, float y, float r, Colour col)
+        {
+            g.setColour (col.withMultipliedAlpha (fade));
+            g.fillEllipse (x - r, y - r, r * 2, r * 2);
+        };
+        const Colour outer (0xff1f7a12), mid (0xff39ff14), core (0xfff2ffd0);
+
+        for (int layer = 0; layer < 3; ++layer)
+        {
+            const auto col = layer == 0 ? outer : (layer == 1 ? mid : core);
+            const float k = layer == 0 ? 1.0f : (layer == 1 ? 0.74f : 0.40f);
+
+            // tallo macizo, fino en el medio
+            {
+                const float top = 26.0f * grow * k, bottom = 38.0f * grow * k, waist = 14.0f * grow * k;
+                const float midY = (o.y + capY) * 0.5f, sway = std::sin (time * 3.0f) * 4.0f;
+                juce::Path stem;
+                stem.startNewSubPath (o.x - bottom, o.y);
+                stem.quadraticTo (o.x - waist + sway, midY, o.x - top, capY);
+                stem.lineTo (o.x + top, capY);
+                stem.quadraticTo (o.x + waist + sway, midY, o.x + bottom, o.y);
+                stem.closeSubPath();
+                g.setColour (col.withMultipliedAlpha (fade));
+                g.fillPath (stem);
+            }
+            for (int i = 0; i < 7; ++i) // base
+                puff (o.x + (float) (i - 3) * 30.0f * grow, o.y, (24.0f - std::abs ((float) (i - 3)) * 3.0f) * grow * k, col);
+
+            for (int i = 0; i < 14; ++i) // sombrero que se revuelve
+            {
+                const float a = (float) i / 14.0f * juce::MathConstants<float>::twoPi + time * 0.6f;
+                puff (o.x + std::cos (a) * 82.0f * grow, capY + std::sin (a) * 24.0f * grow,
+                      (30.0f + std::sin (time * 4.0f + (float) i) * 3.0f) * grow * k, col);
+            }
+            puff (o.x, capY - 14.0f * grow, 62.0f * grow * k, col);
+        }
+    }
+
+    // brasas que quedan flotando
+    const float embers = ramp (2.0f, 3.5f);
+    for (int i = 0; i < 40; ++i)
+    {
+        const float x = std::fmod ((float) i * 0.6180339f, 1.0f) * (float) W;
+        const float y = panelY - std::fmod ((float) i * 0.7548777f + time * (0.04f + 0.01f * (float) (i % 4)), 1.0f) * 270.0f;
+        g.setColour (Colour (0xff8cff6a).withAlpha (embers * (0.3f + 0.3f * std::sin (time * 3.0f + (float) i))));
+        g.fillEllipse (x, y, 2.5f, 2.5f);
+    }
+
+    // destello inicial
+    if (t < 0.6f)
+    {
+        g.setColour (Colour (0xfff4ffe8).withAlpha (0.92f * (1.0f - t / 0.6f)));
+        g.fillRect (0, 44, W, (int) panelY - 44);
+    }
+}
+
 void DeepSpillEditor::timerCallback()
 {
     constexpr float dt = 1.0f / 60.0f;
@@ -433,6 +550,14 @@ void DeepSpillEditor::timerCallback()
     // temblor de la pared solo al SUBIR spill
     shake = juce::jmin (1.0f, shake * 0.90f + juce::jmax (0.0f, target - lastTarget) * 0.04f);
     lastTarget = target;
+
+    // HARD: explota cuando ya se derramo casi todo; se rearma al bajar SPILL
+    if (theme == hardMode)
+    {
+        if (blast < 0.0f && shownSpill > 92.0f && tiltS > 88.0f) blast = 0.0f;
+        else if (blast >= 0.0f) blast += dt;
+        if (target < 60.0f) blast = -1.0f;
+    }
 
     const auto pill = themeButton (theme);
     pillX += (pill.getX() - pillX) * 0.25f;
@@ -505,7 +630,7 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     const bool dark = theme == darkMode, dbl = theme == doubleCup;
 
     // la geometria del vaso se calcula antes: el agujero negro depende de ella
-    const Point<float> pivot ((float) W * 0.5f - 40.0f, floorY + (dbl ? -6.0f : 16.0f));
+    const Point<float> pivot ((float) W * 0.5f - 40.0f, floorY + 16.0f);
     const float groundY = floorY + 16.0f;
     const float theta = juce::degreesToRadians (84.0f) * (tiltS * 0.01f)
                       + std::sin (time * 9.0f) * shownLevel * 0.035f; // el vaso baila con el audio
@@ -524,7 +649,8 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         juce::Graphics::ScopedSaveState wallState (g);
         g.addTransform (juce::AffineTransform::translation (std::sin (time * 61.0f) * shake * 4.0f,
                                                             std::cos (time * 47.0f) * shake * 3.0f));
-    if (dark)     drawVoidWall (g, hole);
+    if (theme == hardMode) drawHardWall (g, { (float) W * 0.5f + 60.0f, floorY + 16.0f });
+        else if (dark) drawVoidWall (g, hole);
     else if (dbl) drawLegoWall (g);
     else
     {
@@ -623,14 +749,14 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     g.drawText ("DEEP SPILL", 14, 6, 200, 32, juce::Justification::centredLeft);
 
     g.setFont (juce::Font (juce::FontOptions (11.0f, juce::Font::bold)));
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         g.setColour (liquidL.withAlpha (0.15f));
         g.fillRoundedRectangle (themeButton (i), 11.0f);
     }
     g.setColour (liquidL);
     g.fillRoundedRectangle (pillX, 11.0f, pillW, 22.0f, 11.0f);
-    for (int i = 0; i < 3; ++i)
+    for (int i = 0; i < 4; ++i)
     {
         const auto r = themeButton (i);
         g.setColour (i == theme ? ink : Colours::white.withAlpha (0.75f));
@@ -684,7 +810,7 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     }
 
     // ---------- puddle ----------
-    if (puddleAmt > 0.01f)
+    if (puddleAmt > 0.01f && ! (theme == hardMode && blast > 1.6f))
     {
         const float sp = std::pow (puddleAmt, 0.7f);
         const float pw = 14.0f + sp * 400.0f;
@@ -882,20 +1008,84 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         g.drawLine (h3.x, h3.y, h4.x, h4.y, 4.0f);
     }
 
-    // double cup: segundo vaso encastrado abajo del principal
+    // double cup: dos vasos de telgopor, uno dentro del otro
     if (dbl)
     {
-        const auto outer = toPath ({ xf (-93, 22), xf (3, 22), xf (10, -48), xf (-100, -48) });
-        g.setColour (Colour (0xfff1eaff).withAlpha (0.94f));
-        g.fillPath (outer);
+        const Colour foam (0xfff6f3fb), foamShade (0xffcfc6e0);
+        auto left  = [] (float y) { return -90.0f + y * 0.10f; }; // y es negativo hacia arriba
+        auto right = [] (float y) { return   0.0f - y * 0.10f; };
+
+        auto piece = [&] (float yTop, float yBot, float grow, float curve)
+        {
+            juce::Path path;
+            path.startNewSubPath (xf (left (yTop) - grow, yTop));
+            path.lineTo (xf (right (yTop) + grow, yTop));
+            path.lineTo (xf (right (yBot) + grow, yBot));
+            path.quadraticTo (xf (-45.0f, yBot + curve), xf (left (yBot) - grow, yBot));
+            path.closeSubPath();
+
+            const auto a = xf (-100.0f, -70.0f), b = xf (15.0f, -70.0f);
+            juce::ColourGradient grad (foamShade, a.x, a.y, foamShade, b.x, b.y, false);
+            grad.addColour (0.38, juce::Colours::white);
+            grad.addColour (0.70, foam);
+            g.setGradientFill (grad);
+            g.fillPath (path);
+            g.setColour (ink);
+            g.strokePath (path, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        };
+
+        piece (-158.0f, -112.0f, 0.0f, 6.0f);  // vaso de arriba (lo que asoma)
+        piece (-112.0f,    0.0f, 1.0f, 11.0f); // cuerpo del vaso de abajo
+        piece (-120.0f, -101.0f, 6.0f, 7.0f);  // borde grueso del vaso de abajo
+
+        // boca del vaso con el liquido visto desde arriba
+        const auto mouth = xf (-45.0f, -158.0f);
+        const float mw = right (-158.0f) - left (-158.0f);
+        const auto turn = juce::AffineTransform::rotation (theta, mouth.x, mouth.y);
+
+        juce::Path rim;
+        rim.addEllipse (mouth.x - mw * 0.5f, mouth.y - 14.0f, mw, 28.0f);
+        rim.applyTransform (turn);
+        g.setColour (juce::Colours::white);
+        g.fillPath (rim);
+
+        juce::Path inside;
+        inside.addEllipse (mouth.x - mw * 0.5f + 5.0f, mouth.y - 10.0f, mw - 10.0f, 20.0f);
+        inside.applyTransform (turn);
+        g.setColour (foamShade);
+        g.fillPath (inside);
+
+        const float left01 = 1.0f - s;
+        if (left01 > 0.03f)
+        {
+            juce::Graphics::ScopedSaveState mouthState (g);
+            g.reduceClipRegion (inside);
+            g.addTransform (turn);
+
+            juce::Path surf;
+            const float rx = (mw - 8.0f) * 0.5f * (0.55f + 0.45f * left01);
+            const float ry = 10.5f * (0.45f + 0.55f * left01);
+            const Point<float> sc (mouth.x + (mw * 0.5f - 5.0f - rx) * s, mouth.y + 1.0f);
+            for (int i = 0; i < 40; ++i)
+            {
+                const float a = juce::MathConstants<float>::twoPi * (float) i / 40.0f;
+                const float wob = 1.0f + (0.04f + shownLevel * 0.10f) * std::sin (5.0f * a + time * 9.0f);
+                const Point<float> pt (sc.x + std::cos (a) * rx * wob, sc.y + std::sin (a) * ry * wob);
+                if (i == 0) surf.startNewSubPath (pt); else surf.lineTo (pt);
+            }
+            surf.closeSubPath();
+            g.setColour (liquid);
+            g.fillPath (surf);
+            g.setColour (liquidL.withAlpha (0.85f));
+            g.fillEllipse (sc.x - rx * 0.6f + std::sin (time * 2.0f) * 4.0f, sc.y - ry * 0.45f, rx * 0.55f, ry * 0.35f);
+            if (s < 0.6f)
+            {
+                drawIce (g, { sc.x - rx * 0.30f, sc.y + std::sin (time * 3.0f) }, 13.0f, 0.4f);
+                drawIce (g, { sc.x + rx * 0.28f, sc.y + 1.0f + std::sin (time * 3.4f + 2.0f) }, 11.0f, -0.5f);
+            }
+        }
         g.setColour (ink);
-        g.strokePath (outer, juce::PathStrokeType (4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
-        const auto a1 = xf (-100, -48), a2 = xf (10, -48);
-        g.setColour (Colours::white);
-        g.drawLine (a1.x, a1.y, a2.x, a2.y, 5.0f);
-        const auto b1 = xf (-82, 10), b2 = xf (-91, -38);
-        g.setColour (Colour (0xffc9b8ea));
-        g.drawLine (b1.x, b1.y, b2.x, b2.y, 4.0f);
+        g.strokePath (rim, juce::PathStrokeType (3.0f));
     }
 
     // ice cubes that fell out of the cup
@@ -903,7 +1093,7 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         const float thr[3] = { 0.45f, 0.60f, 0.75f };
         for (int i = 0; i < 3; ++i)
         {
-            if (s < thr[i]) continue;
+            if (s < thr[i] || (theme == hardMode && blast > 1.6f)) continue;
             const float u = juce::jlimit (0.0f, 1.0f, (s - thr[i]) / 0.10f);
             const Point<float> land (pivot.x + 120.0f + (float) i * 55.0f, groundY + 2.0f + (float) (i % 2) * 7.0f);
             const Point<float> from (lipPt.x - 6.0f, lipPt.y);
@@ -919,6 +1109,9 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
         g.fillRect (0.0f, 44.0f, (float) W, panelY - 44.0f);
     }
 
+    if (theme == hardMode && blast >= 0.0f)
+        drawNuke (g, { (float) W * 0.5f + 60.0f, floorY + 16.0f });
+
     // halo del SPILL que late con el audio
     {
         const auto& k0 = knobs[0];
@@ -930,6 +1123,7 @@ void DeepSpillEditor::drawScene (juce::Graphics& g)
     // ---------- knob labels ----------
     for (auto& kb : knobs)
     {
+        if (! kb.slider.isVisible()) continue;
         const float bottom = kb.cy + (kb.big ? 52.0f : 36.0f);
         g.setColour (liquidL);
         g.setFont (juce::Font (juce::FontOptions (kb.big ? 13.0f : 11.0f, juce::Font::bold)));
