@@ -1,0 +1,27 @@
+name: Build plugin
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Collect
+        shell: bash
+        run: |
+          mkdir out
+          cp -R build/DeepSpill_artefacts/Release/VST3/*.vst3 out/ 2>/dev/null || cp -R build/DeepSpill_artefacts/VST3/*.vst3 out/
+          if [ -d build/DeepSpill_artefacts/Release/AU ]; then cp -R build/DeepSpill_artefacts/Release/AU/*.component out/; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DeepSpill-${{ matrix.os }}
+          path: out
